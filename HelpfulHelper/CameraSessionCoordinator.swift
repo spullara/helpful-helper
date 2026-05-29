@@ -36,7 +36,10 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private let debugTracking = false
     private var frontVideoOutput: AVCaptureVideoDataOutput?
     private var backVideoOutput: AVCaptureVideoDataOutput?
+    private var gimbalStandbyWatchdogTimer: Timer?
     @Published var trackedSubjects: [DockAccessory.TrackedSubjectType] = []
+    @Published var lastTrackingUpdateAt: Date?
+    @Published var gimbalStandbySuspected: Bool = false
     @Published var dockState: DockConnectionState = .unknown
     @Published var accessoryName: String?
     @Published var firmwareVersion: String?
@@ -49,6 +52,11 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         super.init()
         setupSession()
         monitorDockAccessories()
+        startGimbalStandbyWatchdog()
+    }
+
+    deinit {
+        gimbalStandbyWatchdogTimer?.invalidate()
     }
     
     private func setupSession() {
@@ -222,6 +230,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
 
         case .undocked:
             dockState = .undocked
+            gimbalStandbySuspected = false
             currentDockAccessory = nil
             accessoryName = nil
             firmwareVersion = nil
@@ -229,6 +238,31 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
 
         @unknown default:
             dockState = .unknown
+            gimbalStandbySuspected = false
+        }
+    }
+
+    private func startGimbalStandbyWatchdog() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+
+            self.gimbalStandbyWatchdogTimer?.invalidate()
+            self.gimbalStandbyWatchdogTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                self?.checkGimbalStandby()
+            }
+        }
+    }
+
+    private func checkGimbalStandby() {
+        if dockState != .docked {
+            gimbalStandbySuspected = false
+            return
+        }
+
+        let age = Date().timeIntervalSince(lastTrackingUpdateAt ?? Date())
+        if age >= 10.0 && !gimbalStandbySuspected {
+            gimbalStandbySuspected = true
+            print("[DockKit] Gimbal standby suspected at \(Date()); last trackingStates yield was \(Int(age))s ago")
         }
     }
 
@@ -268,7 +302,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             do {
                 for try await trackingState in try accessory.trackingStates {
                     // Process the tracking state
-                    processTrackingState(trackingState)
+                    await processTrackingState(trackingState)
                 }
             } catch {
                 Task { @MainActor in
@@ -279,10 +313,11 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         }
     }
 
+    @MainActor
     private func processTrackingState(_ trackingState: DockAccessory.TrackingState) {
-        DispatchQueue.main.async {
-            self.trackedSubjects = trackingState.trackedSubjects
-        }
+        lastTrackingUpdateAt = Date()
+        gimbalStandbySuspected = false
+        trackedSubjects = trackingState.trackedSubjects
     }
     
     // Public accessors
