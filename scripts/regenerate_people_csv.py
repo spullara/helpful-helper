@@ -49,10 +49,11 @@ def collect_rows(source_root: Path) -> tuple[list[tuple[Path, str, str, str]], d
         short_name = full_name.split(" - ", 1)[0].strip()
         if not short_name:
             return rows, {**stats, "fatal": fail(f"empty short name in {full_name!r}")}
+        if "," in short_name:
+            return rows, {**stats, "fatal": fail(f"comma found in short name {short_name!r}")}
         if "," in full_name:
             warn(f"{full_name}: replacing comma with semicolon for CSV compatibility")
             full_name = full_name.replace(",", ";")
-            short_name = short_name.replace(",", ";")
             stats["commas_sanitized"] += 1
         if short_name in seen_short_names:
             print(f"skipping duplicate {short_name}")
