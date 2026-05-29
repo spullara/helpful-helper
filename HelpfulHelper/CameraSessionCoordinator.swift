@@ -493,7 +493,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
 
                 if !didLogOrientation {
                     let alignedSize = CGSize(width: CGFloat(face.aligned.width), height: CGFloat(face.aligned.height))
-                    print("[FaceDebug] device.orientation=\(UIDevice.current.orientation.rawValue), uiImage.orientation=\(image.imageOrientation.rawValue), image.size=\(image.size), alignedSize=\(alignedSize)")
+                    print("[FaceDebug] uiImage.orientation=\(image.imageOrientation.rawValue), image.size=\(image.size), alignedSize=\(alignedSize)")
                     didLogOrientation = true
                 }
 
@@ -739,25 +739,14 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     
     // Helper function to convert CVPixelBuffer to JPEG
     private func convertFrameToJPEG(_ pixelBuffer: CVPixelBuffer) -> Data? {
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer).oriented(.right)
         let context = CIContext()
         guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else {
             return nil
         }
-        
-        // Create UIImage and rotate if needed
-        let uiImage = UIImage(cgImage: cgImage)
-        let rotatedImage: UIImage
-        
-        // Check if we need to rotate (device is in portrait)
-        if UIDevice.current.orientation == .portrait {
-            // Rotate 90 degrees clockwise
-            rotatedImage = UIImage(cgImage: cgImage, scale: uiImage.scale, orientation: .right)
-        } else {
-            rotatedImage = uiImage
-        }
-        
-        return rotatedImage.jpegData(compressionQuality: 0.8)
+
+        let image = UIImage(cgImage: cgImage)
+        return image.jpegData(compressionQuality: 0.8)
     }
     
     // Modified capture function to use cached frame
