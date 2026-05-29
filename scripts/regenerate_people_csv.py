@@ -2,12 +2,16 @@
 from pathlib import Path
 import shutil
 import sys
+import re
 
 
 SOURCE_ROOT = Path.home() / "Projects/sutterface-export-20251215/Sutterface"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEST_IMAGES = REPO_ROOT / "HelpfulHelper/images"
 DEST_CSV = REPO_ROOT / "HelpfulHelper/people.csv"
+UUID_PNG_PATTERN = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.png$"
+)
 
 
 def warn(message: str) -> None:
@@ -29,6 +33,8 @@ def collect_rows(source_root: Path) -> tuple[list[tuple[Path, str, str, str]], d
         "directories_skipped_no_dash": 0,
         "images_copied": 0,
         "duplicates_skipped": 0,
+        "commas_sanitized": 0,
+        "non_uuid_png_skipped": 0,
         "errors": 0,
     }
     seen_short_names: set[str] = set()
@@ -44,7 +50,10 @@ def collect_rows(source_root: Path) -> tuple[list[tuple[Path, str, str, str]], d
         if not short_name:
             return rows, {**stats, "fatal": fail(f"empty short name in {full_name!r}")}
         if "," in full_name:
-            return rows, {**stats, "fatal": fail(f"comma found in directory name {full_name!r}")}
+            warn(f"{full_name}: replacing comma with semicolon for CSV compatibility")
+            full_name = full_name.replace(",", ";")
+            short_name = short_name.replace(",", ";")
+            stats["commas_sanitized"] += 1
         if short_name in seen_short_names:
             print(f"skipping duplicate {short_name}")
             stats["duplicates_skipped"] += 1
@@ -62,6 +71,10 @@ def collect_rows(source_root: Path) -> tuple[list[tuple[Path, str, str, str]], d
         filename = pngs[0].name
         if "," in filename:
             return rows, {**stats, "fatal": fail(f"comma found in PNG filename {filename!r}")}
+        if not UUID_PNG_PATTERN.match(filename):
+            warn(f"{full_name}: PNG filename {filename!r} is not a UUID; skipping")
+            stats["non_uuid_png_skipped"] += 1
+            continue
 
         seen_short_names.add(short_name)
         rows.append((pngs[0], short_name, full_name, filename))
@@ -100,6 +113,8 @@ def main() -> int:
     print(f"directories skipped (no dash): {stats['directories_skipped_no_dash']}")
     print(f"images copied: {stats['images_copied']}")
     print(f"duplicates skipped: {stats['duplicates_skipped']}")
+    print(f"commas sanitized: {stats['commas_sanitized']}")
+    print(f"non-UUID PNGs skipped: {stats['non_uuid_png_skipped']}")
     print(f"errors: {stats['errors']}")
     print(f"old images deleted: {deleted_images}")
     print(f"wrote: {DEST_CSV}")
