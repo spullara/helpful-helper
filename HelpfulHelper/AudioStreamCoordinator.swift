@@ -173,12 +173,11 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         print("Connecting to OpenAI API...")
         
         guard var urlComponents = URLComponents(string: "wss://api.openai.com/v1/realtime") else { return }
-        urlComponents.queryItems = [URLQueryItem(name: "model", value: "gpt-4o-realtime-preview-2024-10-01")]
+        urlComponents.queryItems = [URLQueryItem(name: "model", value: "gpt-realtime-2")]
         
         guard let url = urlComponents.url else { return }
         var request = URLRequest(url: url)
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("realtime=v1", forHTTPHeaderField: "OpenAI-Beta")
         
         websocket = session.webSocketTask(with: request)
         websocket?.resume()
@@ -191,18 +190,32 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         let config: [String: Any] = [
             "type": "session.update",
             "session": [
-                "turn_detection": [
-                    "type": "server_vad",
-                    "threshold": Decimal(0.9),
-                    "silence_duration_ms": 1000,
-                    "prefix_padding_ms": 300
-                ],
-                "input_audio_format": "pcm16",
-                "output_audio_format": "pcm16",
-                "voice": "sage",
+                "type": "realtime",
+                "model": "gpt-realtime-2",
                 "instructions": systemMessage,
-                "modalities": ["text", "audio"],
-                "tools": toolHandler.toolDefinitions
+                "output_modalities": ["audio"],
+                "tools": toolHandler.toolDefinitions,
+                "audio": [
+                    "input": [
+                        "format": [
+                            "type": "audio/pcm",
+                            "rate": 24000
+                        ],
+                        "turn_detection": [
+                            "type": "server_vad",
+                            "threshold": Decimal(0.9),
+                            "silence_duration_ms": 1000,
+                            "prefix_padding_ms": 300
+                        ]
+                    ],
+                    "output": [
+                        "format": [
+                            "type": "audio/pcm",
+                            "rate": 24000
+                        ],
+                        "voice": "sage"
+                    ]
+                ],
             ]
         ]
 
@@ -240,7 +253,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
               let type = response["type"] as? String else { return }
 
         switch type {
-        case "response.audio.delta":
+        case "response.output_audio.delta":
             if let delta = response["delta"] as? String,
                let audioData = Data(base64Encoded: delta) {
                 // play the audio data
