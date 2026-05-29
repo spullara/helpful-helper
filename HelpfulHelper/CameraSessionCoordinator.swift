@@ -18,6 +18,12 @@ enum DockConnectionState: String {
     case undocked
 }
 
+enum GimbalAnimationResult {
+    case success
+    case noGimbal
+    case error(String)
+}
+
 // MARK: - Camera Session Coordinator
 class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate, AVCaptureVideoDataOutputSampleBufferDelegate, ObservableObject {
     // Add properties to store latest frames
@@ -41,6 +47,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var frontVideoOutput: AVCaptureVideoDataOutput?
     private var backVideoOutput: AVCaptureVideoDataOutput?
     private var gimbalStandbyWatchdogTimer: Timer?
+    private var accessoryEventsTask: Task<Void, Never>?
+    private var lastSessionToggleAt: Date?
     private var livePresenceTimer: Timer?
     private var livePresenceInFlight = false
     private var lastLiveFaceDetectedAt: Date?
@@ -66,6 +74,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     @Published var isSystemTrackingEnabled = DockAccessoryManager.shared.isSystemTrackingEnabled
     @Published var currentFramingMode = "automatic"
     @Published var lastDockKitError: String?
+    @Published var sessionToggleRequestedAt: Date?
     
     override init() {
         super.init()
@@ -77,6 +86,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
 
     deinit {
         stopLivePresence()
+        accessoryEventsTask?.cancel()
         gimbalStandbyWatchdogTimer?.invalidate()
         faceDetectionTimer?.invalidate()
     }
@@ -278,6 +288,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                             continue
                         }
 
+                        subscribeToAccessoryEvents(accessory: accessory)
+
                         // Set framing mode to center when accessory connects
                         if !systemTracking {
                             do {
@@ -294,6 +306,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                         }
 
                     case .undocked:
+                        accessoryEventsTask?.cancel()
+                        accessoryEventsTask = nil
                         print("Dock accessory disconnected")
 
                     @unknown default:
@@ -305,6 +319,78 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 print("Error monitoring accessories: \(error)")
             }
         }
+    }
+
+    static func dockAccessoryAnimation(named name: String) -> DockAccessory.Animation? {
+        switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "yes":
+            return .yes
+        case "no":
+            return .no
+        case "wakeup":
+            return .wakeup
+        case "kapow":
+            return .kapow
+        default:
+            return nil
+        }
+    }
+
+    @MainActor
+    func performGimbalAnimation(_ animationName: String) async -> GimbalAnimationResult {
+        guard let animation = Self.dockAccessoryAnimation(named: animationName) else {
+            return .error("Unsupported gimbal animation: \(animationName)")
+        }
+        guard let accessory = currentDockAccessory else {
+            return .noGimbal
+        }
+
+        do {
+            _ = try await accessory.animate(motion: animation)
+            return .success
+        } catch {
+            lastDockKitError = String(describing: error)
+            return .error(String(describing: error))
+        }
+    }
+
+    private func subscribeToAccessoryEvents(accessory: DockAccessory) {
+        accessoryEventsTask?.cancel()
+        accessoryEventsTask = Task { [weak self] in
+            do {
+                for await event in try accessory.accessoryEvents {
+                    print("[DockKit] accessoryEvent: \(event)")
+                    await self?.handleAccessoryEvent(event)
+                }
+            } catch {
+                if Task.isCancelled { return }
+                await self?.updateDockKitError(error)
+                print("Error subscribing to accessory events: \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    private func handleAccessoryEvent(_ event: DockAccessory.AccessoryEvent) {
+        switch event {
+        case .cameraShutter, .button(id: _, pressed: true):
+            requestSessionToggle()
+        case .button(id: _, pressed: false), .cameraFlip, .cameraZoom:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    @MainActor
+    private func requestSessionToggle() {
+        let now = Date()
+        if let lastSessionToggleAt, now.timeIntervalSince(lastSessionToggleAt) < 0.5 {
+            return
+        }
+
+        lastSessionToggleAt = now
+        sessionToggleRequestedAt = now
     }
 
     @MainActor

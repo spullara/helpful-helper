@@ -70,6 +70,26 @@ class ToolHandler {
                     ],
                     "required": ["userName"]
                 ]
+            ],
+            [
+                "type": "function",
+                "name": "animateGimbal",
+                "description": "Animates the dock gimbal with a short physical gesture.",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "animation": [
+                            "type": "string",
+                            "enum": ["yes", "no", "wakeup", "kapow"],
+                            "description": "The gimbal animation to perform."
+                        ],
+                        "reason": [
+                            "type": "string",
+                            "description": "Optional reason for logging why the animation was requested."
+                        ]
+                    ],
+                    "required": ["animation"]
+                ]
             ]
         ]
     }
@@ -87,28 +107,15 @@ class ToolHandler {
             return try await handleWebSearch(callId: callId, arguments: argsJson)
         case "associateLastFaceWithUser":
             return try await handleAssociateLastFaceWithUser(callId: callId, arguments: argsJson)
+        case "animateGimbal":
+            return await handleAnimateGimbal(callId: callId, arguments: argsJson)
         default:
             throw ToolHandlerError.unknownFunction
         }
     }
     
     private func handleObserve(callId: String, arguments: [String: Any]) async throws -> [String: Any] {
-        guard let camera = arguments["camera"] as? String,
-              let query = arguments["query"] as? String else {
-            throw ToolHandlerError.invalidArguments
-        }
-        
-        let imageData = try await cameraCoordinator.captureImage(from: camera)
-        let imageDescription = try await callAnthropicAPI(imageData: imageData, query: query)
-        
-        return [
-            "type": "conversation.item.create",
-            "item": [
-                "type": "function_call_output",
-                "call_id": callId,
-                "output": imageDescription
-            ]
-        ]
+        throw ToolHandlerError.unknownFunction
     }
         
     private func handleWebSearch(callId: String, arguments: [String: Any]) async throws -> [String: Any] {
@@ -177,6 +184,57 @@ class ToolHandler {
             ]
         ]
     }
+
+    private func handleAnimateGimbal(callId: String, arguments: [String: Any]) async -> [String: Any] {
+        guard let animation = arguments["animation"] as? String else {
+            return functionCallOutput(callId: callId, output: gimbalStatusJSON(status: "error", message: "Missing required animation"))
+        }
+
+        let animationName = animation.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard CameraSessionCoordinator.dockAccessoryAnimation(named: animationName) != nil else {
+            return functionCallOutput(callId: callId, output: gimbalStatusJSON(status: "error", message: "Unsupported gimbal animation: \(animation)"))
+        }
+
+        if let reason = arguments["reason"] as? String, !reason.isEmpty {
+            print("[ToolHandler] animateGimbal requested: \(animationName), reason: \(reason)")
+        } else {
+            print("[ToolHandler] animateGimbal requested: \(animationName)")
+        }
+
+        let result = await cameraCoordinator.performGimbalAnimation(animationName)
+        switch result {
+        case .success:
+            return functionCallOutput(callId: callId, output: "{\"status\":\"ok\"}")
+        case .noGimbal:
+            return functionCallOutput(callId: callId, output: "{\"status\":\"no_gimbal\"}")
+        case .error(let message):
+            return functionCallOutput(callId: callId, output: gimbalStatusJSON(status: "error", message: message))
+        }
+    }
+
+    private func functionCallOutput(callId: String, output: String) -> [String: Any] {
+        return [
+            "type": "conversation.item.create",
+            "item": [
+                "type": "function_call_output",
+                "call_id": callId,
+                "output": output
+            ]
+        ]
+    }
+
+    private func gimbalStatusJSON(status: String, message: String? = nil) -> String {
+        var payload = ["status": status]
+        if let message {
+            payload["message"] = message
+        }
+
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let string = String(data: data, encoding: .utf8) else {
+            return "{\"status\":\"error\",\"message\":\"Failed to encode gimbal status\"}"
+        }
+        return string
+    }
 }
 
 enum ToolHandlerError: Error {
@@ -195,59 +253,4 @@ extension Data {
         }
         return str
     }
-}
-
-func callAnthropicAPI(imageData: Data, query: String) async throws -> String {
-    let base64Image = imageData.base64EncodedString()
-    let mediaType = "image/jpeg" // Adjust this if your image format is different
-    
-    let apiKey = Env.getValue(forKey: "ANTHROPIC_API_KEY")!
-    let url = URL(string: "https://api.anthropic.com/v1/messages")!
-    var request = URLRequest(url: url)
-    request.httpMethod = "POST"
-    request.addValue(apiKey, forHTTPHeaderField: "x-api-key")
-    request.addValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-    request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-    
-    let payload: [String: Any] = [
-        //"model": "claude-3-5-sonnet-latest",
-        "model": "claude-3-haiku-20240307",
-        "max_tokens": 1024,
-        "messages": [
-            [
-                "role": "user",
-                "content": [
-                    [
-                        "type": "image",
-                        "source": [
-                            "type": "base64",
-                            "media_type": mediaType,
-                            "data": base64Image
-                        ]
-                    ],
-                    [
-                        "type": "text",
-                        "text": query
-                    ]
-                ]
-            ]
-        ]
-    ]
-    
-    let jsonData = try JSONSerialization.data(withJSONObject: payload)
-    request.httpBody = jsonData
-    
-    let (data, _) = try await URLSession.shared.data(for: request)
-    
-    guard let json = try JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
-        throw ToolHandlerError.invalidResponse
-    }
-    
-    guard let content = json["content"] as? [[String: Any]],
-            let firstContent = content.first,
-            let text = firstContent["text"] as? String else {
-        throw ToolHandlerError.missingContent
-    }
-    
-    return text
 }

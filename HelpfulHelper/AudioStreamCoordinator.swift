@@ -60,9 +60,11 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         7. Ignore all users that aren't talking to you. You will receive system messages in text that give you data to make this decision.
 
         Your front facing camera follows the person interacting with you while the back facing camera always faces directly away from them.
+        You receive camera frames silently on every user speech turn: the first frame is from the front camera facing the user, and the second frame is from the back camera facing away from the user. Use these frames for context, but do not narrate or mention them unprompted.
 
         You have a new tool called 'associateLastFaceWithUser' that allows you to associate the last detected face with a user name.
         Use this tool when you need to remember who someone is or when explicitly asked to associate a face with a name.
+        You can physically animate the gimbal using the `animateGimbal` tool to acknowledge ('yes'), disagree ('no'), greet ('wakeup'), or punctuate ('kapow'). Use this sparingly — only when it adds clear value.
 
         Use this capability to enhance your interactions and provide more contextual responses.
         Use your 'webSearch' tool to get access to real time information.
@@ -319,28 +321,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         }
         
         Task {
-            let message = try await takePhotos()
-            print(message)
-            let messageEvent: [String: Any] = [
-                "type": "conversation.item.create",
-                "item": [
-                    "type": "message",
-                    "role": "user",
-                    "content": [
-                        [
-                            "type": "input_text",
-                            "text": message
-                        ]
-                    ]
-                ]
-            ]
-            sendWebSocketMessage(messageEvent) { error in
-                if let error = error {
-                    print("Failed to send automated message: \(error)")
-                } else {
-                    print("Automated message sent successfully")
-                }
-            }
+            try await sendCameraFramesToRealtime()
         }
     }
 
@@ -433,11 +414,42 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         }
     }
 
-    func takePhotos() async throws -> String {
-        async let frontDescription = try callAnthropicAPI(imageData: try await cameraCoordinator.captureImage(from: "front"), query: "Describe the scene looking towards the user.")
-        async let backDescription = try callAnthropicAPI(imageData: try await cameraCoordinator.captureImage(from: "back"), query: "Describe the scene looking in front of the user.")
-        
-        return "(This is an automated message. This is what you see towards the user: \(try await frontDescription). This is what you see in front of the user: \(try await backDescription))"
+    private func sendCameraFramesToRealtime() async throws {
+        async let frontImageData: Data = cameraCoordinator.captureImage(from: "front")
+        async let backImageData: Data = cameraCoordinator.captureImage(from: "back")
+        let (frontData, backData) = try await (frontImageData, backImageData)
+
+        let messageEvent: [String: Any] = [
+            "type": "conversation.item.create",
+            "item": [
+                "type": "message",
+                "role": "user",
+                "content": [
+                    [
+                        "type": "input_image",
+                        "image_url": "data:image/jpeg;base64,\(frontData.base64EncodedString())",
+                        "detail": "low"
+                    ],
+                    [
+                        "type": "input_image",
+                        "image_url": "data:image/jpeg;base64,\(backData.base64EncodedString())",
+                        "detail": "low"
+                    ],
+                    [
+                        "type": "input_text",
+                        "text": "(System) Live camera frames attached. First image: front camera (faces the user). Second image: back camera (looks away from the user)."
+                    ]
+                ]
+            ]
+        ]
+
+        sendWebSocketMessage(messageEvent) { error in
+            if let error = error {
+                print("Failed to send camera frames: \(error)")
+            } else {
+                print("Camera frames sent successfully")
+            }
+        }
     }
 
     private func handleFunctionCall(name: String, callId: String, arguments: String) {
