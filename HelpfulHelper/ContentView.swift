@@ -3,7 +3,6 @@ import AVFoundation
 import DockKit
 import SwiftData
 import Vision
-import CoreML
 import CoreFoundation
 import UIKit
 
@@ -39,24 +38,23 @@ struct MainView: View {
     @State private var isSessionActive = false
     @State private var transcripts: [String] = []
     @State private var lastCapturedImage: UIImage?
-    @State private var faceEmbedding: MLMultiArray?
     private var faceIdentifier = Faces()
 
     @StateObject private var sessionCoordinator: CameraSessionCoordinator
     @StateObject private var audioCoordinator: AudioStreamCoordinator
 
     // New state variables for face embedding collection
-    @State private var faceEmbeddings: [MLMultiArray] = []
+    @State private var faceEmbeddings: [[Float]] = []
     @State private var embeddingTimer: Timer?
-    @State private var averageFaceEmbedding: MLMultiArray?
+    @State private var averageFaceEmbedding: [Float]?
     @State private var firstEmbeddingCaptured = false
 
     // Add a new property for the EmbeddingIndex
-    @State private var embeddingIndex = EmbeddingIndex(name: "FaceEmbeddings", dim: 2048)
+    @State private var embeddingIndex = EmbeddingIndex(name: "FaceEmbeddings", dim: 512)
     @State private var embeddingMatchLog: [(String, Float, UIImage?)] = []
 
     // Add a new property for the user embedding index
-    @State private var userEmbeddingIndex = EmbeddingIndex(name: "UserEmbeddings", dim: 2048)
+    @State private var userEmbeddingIndex = EmbeddingIndex(name: "UserEmbeddings", dim: 512)
 
     // Add a new state variable for the probable user
     @State private var probableUser: String = "Unknown"
@@ -147,6 +145,8 @@ struct MainView: View {
                     }
                 }
 
+                dockKitStatusPanel
+
                 // Transcription Log
                 VStack {
                     Text("Transcription Log")
@@ -209,6 +209,62 @@ struct MainView: View {
         }
     }
 
+    private var dockKitStatusPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Circle()
+                    .fill(dockStatusColor)
+                    .frame(width: 12, height: 12)
+                Text("DockKit")
+                    .font(.headline)
+                Spacer()
+            }
+
+            Text(dockAccessorySummary)
+                .font(.subheadline)
+
+            Text("Tracking button: \(sessionCoordinator.trackingButtonEnabled ? "On" : "Off")")
+            Text("System tracking: \(sessionCoordinator.isSystemTrackingEnabled ? "On" : "Off")")
+            Text("Framing: \(sessionCoordinator.currentFramingMode)")
+
+            if let lastDockKitError = sessionCoordinator.lastDockKitError {
+                Text(lastDockKitError)
+                    .font(.caption)
+                    .foregroundColor(.red)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.gray.opacity(0.1))
+        .cornerRadius(12)
+        .padding(.horizontal)
+    }
+
+    private var dockStatusColor: Color {
+        if sessionCoordinator.lastDockKitError != nil {
+            return .orange
+        }
+
+        switch sessionCoordinator.dockState {
+        case .docked:
+            return .green
+        case .undocked, .unknown:
+            return .gray
+        }
+    }
+
+    private var dockAccessorySummary: String {
+        guard sessionCoordinator.dockState == .docked else {
+            return "No dock connected"
+        }
+
+        let name = sessionCoordinator.accessoryName ?? "Dock connected"
+        if let firmwareVersion = sessionCoordinator.firmwareVersion, !firmwareVersion.isEmpty {
+            return "\(name) • Firmware \(firmwareVersion)"
+        }
+        return name
+    }
+
     private func toggleSession() {
         if isSessionActive {
             audioCoordinator.endSession()
@@ -229,7 +285,7 @@ struct MainView: View {
         embeddingMatchLog = []
 
         // Reinitialize the embedding index
-        embeddingIndex = EmbeddingIndex(name: "FaceEmbeddings", dim: 2048)
+        embeddingIndex = EmbeddingIndex(name: "FaceEmbeddings", dim: 512)
 
         print("Database reset completed")
     }
@@ -264,14 +320,14 @@ struct MainView: View {
                 }
                 return false
             }) {
-                if let embedding = faceIdentifier.findFaces(image: capturedImage) {
+                if let embedding = Self.biggestFace(in: faceIdentifier.findFaces(image: capturedImage)) {
                     DispatchQueue.main.async {
-                        self.faceEmbeddings.append(embedding.0)
+                        self.faceEmbeddings.append(embedding.1)
                         
                         // If this is the first embedding captured during this speech session
                         if !self.firstEmbeddingCaptured {
                             self.firstEmbeddingCaptured = true
-                            if let matchedUser = self.matchFaceToUser(embedding.0) {
+                            if let matchedUser = self.matchFaceToUser(embedding.1) {
                                 self.audioCoordinator.sendProbableUserMessage(matchedUser)
                             } else {
                                 self.audioCoordinator.sendProbableUserMessage(nil)
@@ -296,14 +352,12 @@ struct MainView: View {
                 let capturedFaceImage = try await sessionCoordinator.captureFace()
                 if let fileName = DBHelper.shared.saveFrameAsImage(capturedFaceImage),
                    let averageEmbedding = averageFaceEmbedding {
-                    let floatArray = convertToArray(averageEmbedding)
-
                     // Store the average embedding and filename in the database
                     if let embeddingId = DBHelper.shared.storeFaceEmbedding(averageEmbedding, filename: fileName) {
                         print("Stored average face embedding with ID: \(embeddingId)")
 
                         // Add the new embedding to the EmbeddingIndex
-                        embeddingIndex.add(vector: floatArray, localIdentifier: fileName)
+                        embeddingIndex.add(vector: averageEmbedding, localIdentifier: fileName)
                         print("Added new embedding to the index")
                     }
 
@@ -329,14 +383,10 @@ struct MainView: View {
         return UIImage(contentsOfFile: fileURL.path)
     }
 
-    // Helper function to convert MLMultiArray to [Float]
-    private func convertToArray(_ mlMultiArray: MLMultiArray) -> [Float] {
-        let length = mlMultiArray.count
-        var array = [Float](repeating: 0.0, count: length)
-        for i in 0...length - 1 {
-            array[i] = Float(truncating: mlMultiArray[i])
+    private static func biggestFace(in faces: [(CGRect, [Float])]) -> (CGRect, [Float])? {
+        faces.max { lhs, rhs in
+            lhs.0.width * lhs.0.height < rhs.0.width * rhs.0.height
         }
-        return array
     }
 
     private func loadFaceEmbeddings() {
@@ -346,8 +396,7 @@ struct MainView: View {
         // Load existing embeddings from the database
         let embeddings = DBHelper.shared.getAllFaceEmbeddings()
         for (embedding, identifier) in embeddings {
-            let floatArray = convertToArray(embedding)
-            embeddingIndex.add(vector: floatArray, localIdentifier: identifier)
+            embeddingIndex.add(vector: embedding, localIdentifier: identifier)
         }
 
         print("Loaded \(embeddings.count) face embeddings into the index")
@@ -363,9 +412,8 @@ struct MainView: View {
 
         // Add each user's average embedding to the index
         for (user, averageEmbedding) in usersWithEmbeddings {
-            let floatArray = convertToArray(averageEmbedding)
-            userEmbeddingIndex.add(vector: floatArray, localIdentifier: user.name)
-            let search = userEmbeddingIndex.search(vector: floatArray, k: 1)
+            userEmbeddingIndex.add(vector: averageEmbedding, localIdentifier: user.name)
+            let search = userEmbeddingIndex.search(vector: averageEmbedding, k: 1)
             print("Found \(search.map(\.1)) for \(user.name)")
         }
         
@@ -373,7 +421,7 @@ struct MainView: View {
     }
 
     // Add a function to match a face to a user name
-    private func matchFaceToUser(_ faceEmbedding: MLMultiArray) -> (name: String, similarity: Double)? {
+    private func matchFaceToUser(_ faceEmbedding: [Float]) -> (name: String, similarity: Double)? {
         if let (matchedUser, similarity) = DBHelper.shared.findBestMatchingUser(for: faceEmbedding) {
             print("Matched face to user: \(matchedUser.name), similarity: \(similarity)")
             DispatchQueue.main.async {
@@ -401,8 +449,8 @@ struct MainView: View {
         do {
             let capturedImage = try await sessionCoordinator.captureImage(from: "back")
             if let image = UIImage(data: capturedImage),
-               let embedding = faceIdentifier.findFaces(image: image) {
-                if let matchedUser = matchFaceToUser(embedding.0) {
+               let embedding = Self.biggestFace(in: faceIdentifier.findFaces(image: image)) {
+                if let matchedUser = matchFaceToUser(embedding.1) {
                     DispatchQueue.main.async {
                         self.bestMatchName = matchedUser.name
                     }

@@ -96,9 +96,9 @@ struct EditUserView: View {
     let user: User
     let onSave: (String) -> Void
     @State private var editedName: String
-    @State private var associatedEmbeddings: [(Int64, MLMultiArray, String, Double)] = []
-    @State private var unassociatedEmbeddings: [(Int64, MLMultiArray, String, Double)] = []
-    @State private var averageEmbedding: MLMultiArray?
+    @State private var associatedEmbeddings: [(Int64, [Float], String, Double)] = []
+    @State private var unassociatedEmbeddings: [(Int64, [Float], String, Double)] = []
+    @State private var averageEmbedding: [Float]?
     @Environment(\.dismiss) private var dismiss
     
     init(user: User, onSave: @escaping (String) -> Void) {
@@ -194,7 +194,7 @@ struct EditUserView: View {
         unassociatedEmbeddings.sort { $0.3 > $1.3 }
     }
     
-    private func associateEmbedding(embeddingId: Int64, embedding: MLMultiArray) {
+    private func associateEmbedding(embeddingId: Int64, embedding: [Float]) {
         if DBHelper.shared.relateUserToEmbedding(userId: user.id, embeddingId: embeddingId) {
             if let index = unassociatedEmbeddings.firstIndex(where: { $0.0 == embeddingId }) {
                 let associatedEmbedding = unassociatedEmbeddings.remove(at: index)

@@ -1,7 +1,7 @@
 import Foundation
 import SQLite3
-import CoreML
 import UIKit
+import Vision
 
 class DBHelper {
     static let shared = DBHelper()
@@ -96,6 +96,12 @@ class DBHelper {
             updateVersion(newVersion: 3)
         }
 
+        if version < 4 {
+            execSQL(sql: "DELETE FROM user_interactions")
+            execSQL(sql: "DELETE FROM face_embeddings")
+            updateVersion(newVersion: 4)
+        }
+
         importPeopleFromCSV()
     }
     
@@ -125,7 +131,7 @@ class DBHelper {
     }
     
     // New function to store a face embedding
-    func storeFaceEmbedding(_ embedding: MLMultiArray, filename: String) -> Int64? {
+    func storeFaceEmbedding(_ embedding: [Float], filename: String) -> Int64? {
         let sql = "INSERT INTO face_embeddings (embedding, filename) VALUES (?, ?)"
         var statement: OpaquePointer?
         
@@ -134,7 +140,7 @@ class DBHelper {
             return nil
         }
         
-        let data = Data(bytes: embedding.dataPointer, count: embedding.count * MemoryLayout<Double>.size)
+        let data = embedding.withUnsafeBufferPointer { Data(buffer: $0) }
         sqlite3_bind_blob(statement, 1, (data as NSData).bytes, Int32(data.count), nil)
         sqlite3_bind_text(statement, 2, (filename as NSString).utf8String, -1, nil)
         
@@ -150,26 +156,11 @@ class DBHelper {
         return embeddingId
     }
     
-    private func blobToMLMultiArray(_ blob: Data) -> MLMultiArray? {
-        let elementSize = MemoryLayout<Double>.size
-        let count = blob.count / elementSize
-        let shape = [NSNumber(value: count)]
-        
-        do {
-            let mlArray = try MLMultiArray(shape: shape, dataType: .double)
-            
-            blob.withUnsafeBytes { (bufferPointer: UnsafeRawBufferPointer) in
-                guard let baseAddress = bufferPointer.baseAddress else {
-                    print("Error: couldn't get base address")
-                    return
-                }
-                mlArray.dataPointer.copyMemory(from: baseAddress, byteCount: blob.count)
-            }
-            
-            return mlArray
-        } catch {
-            print("Error creating MLMultiArray: \(error)")
-            return nil
+    private func blobToFloatArray(_ blob: Data) -> [Float] {
+        let count = blob.count / MemoryLayout<Float>.size
+        return blob.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.bindMemory(to: Float.self).baseAddress else { return [] }
+            return Array(UnsafeBufferPointer(start: baseAddress, count: count))
         }
     }
 
@@ -218,7 +209,7 @@ class DBHelper {
         return true
     }
     // New function to retrieve embeddings for a user
-    func getEmbeddingsForUser(userId: Int64) -> [MLMultiArray] {
+    func getEmbeddingsForUser(userId: Int64) -> [[Float]] {
         let sql = """
             SELECT fe.embedding
             FROM face_embeddings fe
@@ -227,7 +218,7 @@ class DBHelper {
             ORDER BY fe.date_created DESC
         """
         var statement: OpaquePointer?
-        var embeddings: [MLMultiArray] = []
+        var embeddings: [[Float]] = []
         
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
             print("Error preparing statement: \(String(cString: sqlite3_errmsg(db)!))")
@@ -242,9 +233,7 @@ class DBHelper {
             
             if let blobPointer = blobPointer {
                 let data = Data(bytes: blobPointer, count: Int(blobSize))
-                if let embedding = blobToMLMultiArray(data) {
-                    embeddings.append(embedding)
-                }
+                embeddings.append(blobToFloatArray(data))
             }
         }
         
@@ -270,10 +259,10 @@ class DBHelper {
         }
     }
     
-    func getAllFaceEmbeddings() -> [(MLMultiArray, String)] {
+    func getAllFaceEmbeddings() -> [([Float], String)] {
         let sql = "SELECT embedding, filename FROM face_embeddings"
         var statement: OpaquePointer?
-        var embeddings: [(MLMultiArray, String)] = []
+        var embeddings: [([Float], String)] = []
         
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
             print("Error preparing statement: \(String(cString: sqlite3_errmsg(db)!))")
@@ -287,9 +276,7 @@ class DBHelper {
             
             if let blobPointer = blobPointer {
                 let data = Data(bytes: blobPointer, count: Int(blobSize))
-                if let embedding = blobToMLMultiArray(data) {
-                    embeddings.append((embedding, filename))
-                }
+                embeddings.append((blobToFloatArray(data), filename))
             }
         }
         
@@ -396,14 +383,14 @@ class DBHelper {
         return relateUserToEmbedding(userId: userId, embeddingId: embeddingId)
     }
 
-    func getUnassociatedEmbeddings() -> [(Int64, MLMultiArray, String)] {
+    func getUnassociatedEmbeddings() -> [(Int64, [Float], String)] {
         let sql = """
             SELECT id, embedding, filename
             FROM face_embeddings
             WHERE id NOT IN (SELECT embedding_id FROM user_interactions)
         """
         var statement: OpaquePointer?
-        var embeddings: [(Int64, MLMultiArray, String)] = []
+        var embeddings: [(Int64, [Float], String)] = []
         
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
             print("Error preparing statement: \(String(cString: sqlite3_errmsg(db)!))")
@@ -418,9 +405,7 @@ class DBHelper {
             
             if let blobPointer = blobPointer {
                 let data = Data(bytes: blobPointer, count: Int(blobSize))
-                if let embedding = blobToMLMultiArray(data) {
-                    embeddings.append((id, embedding, filename))
-                }
+                embeddings.append((id, blobToFloatArray(data), filename))
             }
         }
         
@@ -428,7 +413,7 @@ class DBHelper {
         return embeddings
     }
     
-    func getAssociatedEmbeddings(for userId: Int64) -> [(Int64, MLMultiArray, String)] {
+    func getAssociatedEmbeddings(for userId: Int64) -> [(Int64, [Float], String)] {
         let sql = """
             SELECT fe.id, fe.embedding, fe.filename
             FROM face_embeddings fe
@@ -436,7 +421,7 @@ class DBHelper {
             WHERE ui.user_id = ?
         """
         var statement: OpaquePointer?
-        var embeddings: [(Int64, MLMultiArray, String)] = []
+        var embeddings: [(Int64, [Float], String)] = []
         
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
             print("Error preparing statement: \(String(cString: sqlite3_errmsg(db)!))")
@@ -453,9 +438,7 @@ class DBHelper {
             
             if let blobPointer = blobPointer {
                 let data = Data(bytes: blobPointer, count: Int(blobSize))
-                if let embedding = blobToMLMultiArray(data) {
-                    embeddings.append((id, embedding, filename))
-                }
+                embeddings.append((id, blobToFloatArray(data), filename))
             }
         }
         
@@ -515,7 +498,7 @@ class DBHelper {
             WHERE ui.user_id = ?
         """
         var statement: OpaquePointer?
-        var embeddings: [(MLMultiArray, String)] = []
+        var embeddings: [([Float], String)] = []
         
         if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
             sqlite3_bind_int64(statement, 1, userId)
@@ -527,9 +510,7 @@ class DBHelper {
                 
                 if let blobPointer = blobPointer {
                     let data = Data(bytes: blobPointer, count: Int(blobSize))
-                    if let embedding = blobToMLMultiArray(data) {
-                        embeddings.append((embedding, filename))
-                    }
+                    embeddings.append((blobToFloatArray(data), filename))
                 }
             }
         }
@@ -541,7 +522,7 @@ class DBHelper {
         return findClosestEmbedding(target: averageEmbedding, embeddings: embeddings)
     }
     
-    func findBestMatchingUser(for targetEmbedding: MLMultiArray) -> (User, Double)? {
+    func findBestMatchingUser(for targetEmbedding: [Float]) -> (User, Double)? {
         let query = """
             SELECT u.id, u.name, fe.embedding
             FROM users u
@@ -560,11 +541,10 @@ class DBHelper {
                 
                 if let blobPointer = blobPointer {
                     let data = Data(bytes: blobPointer, count: Int(blobSize))
-                    if let embedding = blobToMLMultiArray(data) {
-                        let similarity = calculateCosineSimilarity(embedding1: targetEmbedding, embedding2: embedding)
-                        if bestMatch == nil || similarity > bestMatch!.1 {
-                            bestMatch = (User(id: userId, name: name), similarity)
-                        }
+                    let embedding = blobToFloatArray(data)
+                    let similarity = calculateCosineSimilarity(embedding1: targetEmbedding, embedding2: embedding)
+                    if bestMatch == nil || similarity > bestMatch!.1 {
+                        bestMatch = (User(id: userId, name: name), similarity)
                     }
                 }
             }
@@ -574,10 +554,10 @@ class DBHelper {
         return bestMatch
     }
     
-    func getUsersWithAverageEmbeddings() -> [(User, MLMultiArray)] {
-        var usersEmbeddings: [Int64: [MLMultiArray]] = [:]
+    func getUsersWithAverageEmbeddings() -> [(User, [Float])] {
+        var usersEmbeddings: [Int64: [[Float]]] = [:]
         var userNames: [Int64: String] = [:]
-        var usersWithAverageEmbeddings: [(User, MLMultiArray)] = []
+        var usersWithAverageEmbeddings: [(User, [Float])] = []
         
         let query = """
             SELECT u.id, u.name, fe.embedding
@@ -596,13 +576,12 @@ class DBHelper {
                 
                 if let blobPointer = blobPointer {
                     let data = Data(bytes: blobPointer, count: Int(blobSize))
-                    if let embedding = blobToMLMultiArray(data) {
-                        if usersEmbeddings[userId] == nil {
-                            usersEmbeddings[userId] = []
-                        }
-                        usersEmbeddings[userId]?.append(embedding)
-                        userNames[userId] = name
+                    let embedding = blobToFloatArray(data)
+                    if usersEmbeddings[userId] == nil {
+                        usersEmbeddings[userId] = []
                     }
+                    usersEmbeddings[userId]?.append(embedding)
+                    userNames[userId] = name
                 }
             }
         }
@@ -653,11 +632,13 @@ class DBHelper {
                     continue
                 }
                 
-                guard let (faceEmbedding, faceCroppedImage) = faces.findFaces(image: image) else {
+                guard let biggestFace = Self.biggestFace(in: faces.findFaces(image: image)) else {
                     print("No face found in image: \(imageName)")
                     failed += 1
                     continue
                 }
+                let faceEmbedding = biggestFace.1
+                let faceCroppedImage = cropImage(image, toNormalizedBoundingBox: biggestFace.0) ?? image
                 
                 if let userId = addUser(name: name) {
                     // Save the cropped face image
@@ -742,6 +723,20 @@ class DBHelper {
         }
         sqlite3_finalize(statement)
         return nil
+    }
+
+    private static func biggestFace(in faces: [(CGRect, [Float])]) -> (CGRect, [Float])? {
+        faces.max { lhs, rhs in
+            lhs.0.width * lhs.0.height < rhs.0.width * rhs.0.height
+        }
+    }
+
+    private func cropImage(_ image: UIImage, toNormalizedBoundingBox boundingBox: CGRect) -> UIImage? {
+        guard let cgImage = image.cgImage else { return nil }
+        var rect = VNImageRectForNormalizedRect(boundingBox, cgImage.width, cgImage.height)
+        rect.origin = CGPoint(x: rect.minX, y: CGFloat(cgImage.height) - rect.maxY)
+        guard let cropped = cgImage.cropping(to: rect) else { return nil }
+        return UIImage(cgImage: cropped)
     }
     
     private func saveImage(_ image: UIImage, withName name: String) -> String? {
