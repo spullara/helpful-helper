@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var isEditingUser: Bool = false
     @FocusState private var isNewUserNameFocused: Bool
     @State private var showUnassociateConfirmation = false
+    @AppStorage("showFaceLandmarks") private var showFaceLandmarks: Bool = false
     
     var body: some View {
         NavigationView {
@@ -63,6 +64,15 @@ struct SettingsView: View {
                                     loadUsers()
                                 }.buttonStyle(BorderlessButtonStyle())
                             }
+                        }
+                    }
+
+                    Section(header: Text("Debug")) {
+                        Toggle("Show face landmarks", isOn: $showFaceLandmarks)
+                        Button("Re-import sample faces") {
+                            DBHelper.shared.resetAndReimport()
+                            NotificationCenter.default.post(name: .sampleFacesReimported, object: nil)
+                            loadUsers()
                         }
                     }
                 }

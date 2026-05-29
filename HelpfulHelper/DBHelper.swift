@@ -102,7 +102,19 @@ class DBHelper {
             updateVersion(newVersion: 4)
         }
 
-        importPeopleFromCSV()
+        if !versionTableHasColumn("csv_imported") {
+            execSQL(sql: "ALTER TABLE version ADD COLUMN csv_imported INTEGER DEFAULT 0")
+        }
+
+        if version < 5 {
+            updateVersion(newVersion: 5)
+        }
+
+        if isCSVImported() {
+            print("CSV already imported, skipping")
+        } else {
+            _ = importPeopleFromCSV()
+        }
     }
     
     private func execSQL(sql: String) {
@@ -128,6 +140,65 @@ class DBHelper {
         }
         sqlite3_finalize(statement)
         print("Migrated to version: \(newVersion)")
+    }
+
+    private func versionTableHasColumn(_ columnName: String) -> Bool {
+        let query = "PRAGMA table_info(version)"
+        var statement: OpaquePointer?
+
+        guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else {
+            print("Error preparing version table info statement: \(String(cString: sqlite3_errmsg(db)!))")
+            return false
+        }
+
+        defer { sqlite3_finalize(statement) }
+
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let namePointer = sqlite3_column_text(statement, 1) {
+                let name = String(cString: namePointer)
+                if name == columnName {
+                    return true
+                }
+            }
+        }
+
+        return false
+    }
+
+    private func isCSVImported() -> Bool {
+        let query = "SELECT csv_imported FROM version LIMIT 1"
+        var statement: OpaquePointer?
+
+        guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else {
+            print("Error preparing CSV import flag statement: \(String(cString: sqlite3_errmsg(db)!))")
+            return false
+        }
+
+        defer { sqlite3_finalize(statement) }
+
+        if sqlite3_step(statement) == SQLITE_ROW {
+            return sqlite3_column_int(statement, 0) != 0
+        }
+
+        return false
+    }
+
+    private func setCSVImported(_ imported: Bool) {
+        let value = imported ? 1 : 0
+        let update = "UPDATE version SET csv_imported = \(value)"
+        var statement: OpaquePointer?
+
+        if sqlite3_prepare_v2(db, update, -1, &statement, nil) == SQLITE_OK {
+            if sqlite3_step(statement) == SQLITE_DONE {
+                print("CSV import flag set to \(value)")
+            } else {
+                print("Unable to set CSV import flag to \(value): \(String(cString: sqlite3_errmsg(db)!))")
+            }
+        } else {
+            print("Error preparing CSV import flag update: \(String(cString: sqlite3_errmsg(db)!))")
+        }
+
+        sqlite3_finalize(statement)
     }
     
     // New function to store a face embedding
@@ -305,6 +376,43 @@ class DBHelper {
         }
         
         print("Database cleared")
+    }
+
+    func resetAndReimport() {
+        clearDatabase()
+        deleteGeneratedImages()
+        setCSVImported(false)
+        print("CSV import flag reset")
+        _ = importPeopleFromCSV()
+    }
+
+    private func deleteGeneratedImages() {
+        let fileManager = FileManager.default
+
+        guard let documentsDirectory = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            print("Unable to locate Documents directory for generated image cleanup")
+            return
+        }
+
+        do {
+            let fileURLs = try fileManager.contentsOfDirectory(at: documentsDirectory, includingPropertiesForKeys: nil)
+            var deletedCount = 0
+            for fileURL in fileURLs {
+                let fileName = fileURL.lastPathComponent
+                let fileExtension = fileURL.pathExtension.lowercased()
+                let shouldDeleteFrame = fileName.hasPrefix("frame_") && fileExtension == "jpg"
+                let shouldDeleteCrop = fileName.hasPrefix("cropped_") && fileExtension == "png"
+
+                guard shouldDeleteFrame || shouldDeleteCrop else { continue }
+
+                try fileManager.removeItem(at: fileURL)
+                deletedCount += 1
+                print("Deleted generated image: \(fileName)")
+            }
+            print("Deleted \(deletedCount) generated frame/cropped image files")
+        } catch {
+            print("Error deleting generated image files: \(error)")
+        }
     }
 
     func getAllUsers() -> [User] {
@@ -597,7 +705,10 @@ class DBHelper {
         return usersWithAverageEmbeddings
     }
 
+    @discardableResult
     private func importPeopleFromCSV() -> Int {
+        print("Importing people from CSV...")
+
         let faces = Faces()
         
         guard let csvPath = Bundle.main.path(forResource: "people", ofType: "csv"),
@@ -665,6 +776,14 @@ class DBHelper {
             
             sqlite3_exec(db, "COMMIT", nil, nil, nil)
         }
+
+        if failed == 0 {
+            setCSVImported(true)
+            print("CSV import completed successfully")
+        } else {
+            print("CSV import completed with \(failed) failures")
+        }
+
         return failed
     }
     
