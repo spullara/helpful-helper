@@ -11,6 +11,12 @@ import CoreImage
 import UIKit
 import SwiftUI
 
+enum DockConnectionState: String {
+    case unknown
+    case docked
+    case undocked
+}
+
 // MARK: - Camera Session Coordinator
 class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate, AVCaptureVideoDataOutputSampleBufferDelegate, ObservableObject {
     // Add properties to store latest frames
@@ -31,6 +37,13 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var frontVideoOutput: AVCaptureVideoDataOutput?
     private var backVideoOutput: AVCaptureVideoDataOutput?
     @Published var trackedSubjects: [DockAccessory.TrackedSubjectType] = []
+    @Published var dockState: DockConnectionState = .unknown
+    @Published var accessoryName: String?
+    @Published var firmwareVersion: String?
+    @Published var trackingButtonEnabled = false
+    @Published var isSystemTrackingEnabled = DockAccessoryManager.shared.isSystemTrackingEnabled
+    @Published var currentFramingMode = "automatic"
+    @Published var lastDockKitError: String?
     
     override init() {
         super.init()
@@ -149,29 +162,104 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             do {
                 // Disable system tracking since we're doing manual tracking
                 try await DockAccessoryManager.shared.setSystemTrackingEnabled(systemTracking)
+                await updateSystemTrackingState()
                 print("System tracking \(systemTracking ? "enabled" : "disabled")")
                 
                 for await stateChange in try DockAccessoryManager.shared.accessoryStateChanges {
-                    if let accessory = stateChange.accessory, stateChange.state == .docked {
-                        self.currentDockAccessory = accessory
-                        print("Dock accessory connected: \(accessory.identifier)")
-                        
+                    await updateDockState(from: stateChange)
+
+                    switch stateChange.state {
+                    case .docked:
+                        guard let accessory = stateChange.accessory else {
+                            print("Dock accessory docked without accessory details")
+                            continue
+                        }
+
                         // Set framing mode to center when accessory connects
                         if !systemTracking {
-                            try await accessory.setFramingMode(.center)
+                            do {
+                                try await accessory.setFramingMode(.center)
+                                await updateCurrentFramingMode(accessory.framingMode)
+                            } catch {
+                                await updateDockKitError(error)
+                                print("Error setting framing mode: \(error)")
+                            }
                         }
                         
                         if systemTracking {
                             subscribeToTrackingUpdates(accessory: accessory)
                         }
-                    } else {
-                        self.currentDockAccessory = nil
+
+                    case .undocked:
                         print("Dock accessory disconnected")
+
+                    @unknown default:
+                        print("Unhandled dock accessory state: \(stateChange.state)")
                     }
                 }
             } catch {
+                await updateDockKitError(error)
                 print("Error monitoring accessories: \(error)")
             }
+        }
+    }
+
+    @MainActor
+    private func updateDockState(from stateChange: DockAccessory.StateChange) {
+        trackingButtonEnabled = stateChange.trackingButtonEnabled
+        isSystemTrackingEnabled = DockAccessoryManager.shared.isSystemTrackingEnabled
+
+        switch stateChange.state {
+        case .docked:
+            dockState = .docked
+            currentDockAccessory = stateChange.accessory
+            accessoryName = stateChange.accessory.map { $0.identifier.debugDescription }
+            firmwareVersion = stateChange.accessory?.firmwareVersion
+            currentFramingMode = stateChange.accessory.map { framingModeDescription($0.framingMode) } ?? currentFramingMode
+            if let accessory = stateChange.accessory {
+                print("Dock accessory connected: \(accessory.identifier)")
+            }
+
+        case .undocked:
+            dockState = .undocked
+            currentDockAccessory = nil
+            accessoryName = nil
+            firmwareVersion = nil
+            currentFramingMode = "automatic"
+
+        @unknown default:
+            dockState = .unknown
+        }
+    }
+
+    @MainActor
+    private func updateSystemTrackingState() {
+        isSystemTrackingEnabled = DockAccessoryManager.shared.isSystemTrackingEnabled
+    }
+
+    @MainActor
+    private func updateCurrentFramingMode(_ framingMode: DockAccessory.FramingMode) {
+        currentFramingMode = framingModeDescription(framingMode)
+    }
+
+    @MainActor
+    private func updateDockKitError(_ error: Error) {
+        lastDockKitError = String(describing: error)
+        isSystemTrackingEnabled = DockAccessoryManager.shared.isSystemTrackingEnabled
+    }
+
+    private func framingModeDescription(_ framingMode: DockAccessory.FramingMode) -> String {
+        switch framingMode {
+        case .automatic:
+            return "automatic"
+        case .center:
+            return "center"
+        case .left:
+            return "left"
+        case .right:
+            return "right"
+        @unknown default:
+            return String(describing: framingMode)
         }
     }
     
@@ -183,6 +271,9 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                     processTrackingState(trackingState)
                 }
             } catch {
+                Task { @MainActor in
+                    self.lastDockKitError = String(describing: error)
+                }
                 print("Error subscribing to tracking updates: \(error)")
             }
         }
