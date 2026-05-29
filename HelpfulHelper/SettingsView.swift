@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var showUnassociateConfirmation = false
     @AppStorage("showFaceLandmarks") private var showFaceLandmarks: Bool = false
     @AppStorage("liveMatchThreshold") private var liveMatchThreshold: Double = 0.4
+    @AppStorage("assistantSpeechRate") private var assistantSpeechRate: Double = 1.15
     
     var body: some View {
         NavigationView {
@@ -71,6 +72,14 @@ struct SettingsView: View {
                     Section(header: Text("Face Recognition")) {
                         Text("Live match threshold: \(liveMatchThreshold, specifier: "%.2f")")
                         Slider(value: $liveMatchThreshold, in: 0.20...0.80, step: 0.05)
+                    }
+
+                    Section(header: Text("Assistant")) {
+                        Text("Speech rate: \(assistantSpeechRate, specifier: "%.2f")×")
+                        Slider(value: $assistantSpeechRate, in: 0.8...1.4, step: 0.05)
+                        Text("Applies on next session start.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
 
                     Section(header: Text("Debug")) {
