@@ -9,6 +9,7 @@ struct SettingsView: View {
     @FocusState private var isNewUserNameFocused: Bool
     @State private var showUnassociateConfirmation = false
     @AppStorage("showFaceLandmarks") private var showFaceLandmarks: Bool = false
+    @AppStorage("liveMatchThreshold") private var liveMatchThreshold: Double = 0.4
     
     var body: some View {
         NavigationView {
@@ -65,6 +66,11 @@ struct SettingsView: View {
                                 }.buttonStyle(BorderlessButtonStyle())
                             }
                         }
+                    }
+
+                    Section(header: Text("Face Recognition")) {
+                        Text("Live match threshold: \(liveMatchThreshold, specifier: "%.2f")")
+                        Slider(value: $liveMatchThreshold, in: 0.20...0.80, step: 0.05)
                     }
 
                     Section(header: Text("Debug")) {

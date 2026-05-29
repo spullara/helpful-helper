@@ -11,8 +11,8 @@ class Faces {
 
     let facesModel: MLModel = (try! adaface_ir50_int8(configuration: facesConfig).model)
 
-    func findFaces(image: UIImage) -> [(CGRect, [Float])] {
-        var faces: [(CGRect, [Float])] = []
+    func findFaces(image: UIImage) -> [(bbox: CGRect, embedding: [Float], aligned: CGImage)] {
+        var faces: [(bbox: CGRect, embedding: [Float], aligned: CGImage)] = []
         let landmarkReq = VNDetectFaceLandmarksRequest()
 
         guard let photoImage = image.cgImage else { return [] }
@@ -28,10 +28,10 @@ class Faces {
 
             if let alignedFace = alignFace(observation: faceObservation, image: photoImage),
                let faceVector = getFaceEmbedding(image: alignedFace) {
-                faces.append((faceObservation.boundingBox, faceVector))
+                faces.append((bbox: faceObservation.boundingBox, embedding: faceVector, aligned: alignedFace))
             } else if let faceCroppedImage = cropFace(observation: faceObservation, image: photoImage),
                       let faceVector = getFaceEmbedding(image: faceCroppedImage) {
-                faces.append((faceObservation.boundingBox, faceVector))
+                faces.append((bbox: faceObservation.boundingBox, embedding: faceVector, aligned: faceCroppedImage))
             }
         }
 
@@ -214,6 +214,16 @@ class Faces {
             embedding = embedding.map { $0 / norm }
         }
         return embedding
+    }
+}
+
+extension DBHelper {
+    static func biggestFace(in faces: [(bbox: CGRect, embedding: [Float], aligned: CGImage)]) -> (CGRect, [Float])? {
+        guard let face = faces.max(by: { lhs, rhs in
+            lhs.bbox.width * lhs.bbox.height < rhs.bbox.width * rhs.bbox.height
+        }) else { return nil }
+
+        return (face.bbox, face.embedding)
     }
 }
 

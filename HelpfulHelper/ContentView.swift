@@ -1,10 +1,13 @@
 import SwiftUI
 import AVFoundation
 import DockKit
-import SwiftData
 import Vision
 import CoreFoundation
 import UIKit
+
+extension Notification.Name {
+    static let sampleFacesReimported = Notification.Name("sampleFacesReimported")
+}
 
 struct ContentView: View {
     @State private var selectedTab = 0
@@ -34,7 +37,6 @@ struct ContentView: View {
 }
 
 struct MainView: View {
-    @Environment(\.modelContext) private var modelContext
     @State private var isSessionActive = false
     @State private var transcripts: [String] = []
     @State private var lastCapturedImage: UIImage?
@@ -62,6 +64,7 @@ struct MainView: View {
     // Add these new properties
     @State private var backCameraFaceTimer: Timer?
     @State private var bestMatchName: String = "No face detected"
+    @AppStorage("showFaceLandmarks") private var showFaceLandmarks: Bool = false
 
     init() {
         let cameraCoordinator = CameraSessionCoordinator()
@@ -114,7 +117,12 @@ struct MainView: View {
                                     .aspectRatio(3/4, contentMode: .fit)
                                     .frame(width: geometry.size.width / 2 - 15)
                                     .cornerRadius(12)
-                                RectangleOverlayView(trackedSubjects: sessionCoordinator.trackedSubjects)
+                                FaceDetectionOverlayView(
+                                    observations: sessionCoordinator.frontFaceObservations,
+                                    mirrored: true,
+                                    showLandmarks: showFaceLandmarks,
+                                    dockSubject: mostSalientDockPerson
+                                )
                                     .aspectRatio(3/4, contentMode: .fit)
                                     .frame(width: geometry.size.width / 2 - 15)
                             }
@@ -132,10 +140,20 @@ struct MainView: View {
                             .font(.caption)
                         if let session = sessionCoordinator.getSession(),
                            let layer = sessionCoordinator.getBackPreviewLayer() {
-                            CameraPreviewView(session: session, videoLayer: layer)
-                                .aspectRatio(3/4, contentMode: .fit)
-                                .frame(width: geometry.size.width / 2 - 15)
-                                .cornerRadius(12)
+                            ZStack {
+                                CameraPreviewView(session: session, videoLayer: layer)
+                                    .aspectRatio(3/4, contentMode: .fit)
+                                    .frame(width: geometry.size.width / 2 - 15)
+                                    .cornerRadius(12)
+                                FaceDetectionOverlayView(
+                                    observations: sessionCoordinator.backFaceObservations,
+                                    mirrored: false,
+                                    showLandmarks: showFaceLandmarks,
+                                    dockSubject: nil
+                                )
+                                    .aspectRatio(3/4, contentMode: .fit)
+                                    .frame(width: geometry.size.width / 2 - 15)
+                            }
                         } else {
                             Text("Back camera unavailable")
                                 .frame(width: geometry.size.width / 2 - 15, height: (geometry.size.width / 2 - 15) * 4/3)
@@ -166,10 +184,18 @@ struct MainView: View {
                 .padding()
 
                 VStack {
-                    Text("Speaking: \(audioCoordinator.averageSpeakingConfidence, specifier: "%.2f")")
-                    Text("Looking: \(audioCoordinator.averageLookingAtCameraConfidence, specifier: "%.2f")")
-                    Text("Face Captured: \(firstEmbeddingCaptured)")
-                    Text("Probable User: \(probableUser)")
+                    Text("Speaking: \(sessionCoordinator.liveSpeakingConfidence, specifier: "%.2f")")
+                    Text("Looking: \(sessionCoordinator.liveLookingConfidence, specifier: "%.2f")")
+                    Text("Face Captured: \(sessionCoordinator.liveFaceDetected ? "true" : "false")")
+                    Text("Probable User: \(sessionCoordinator.liveProbableUser) (\(sessionCoordinator.liveProbableUserScore, specifier: "%.2f"))")
+                    if let aligned = sessionCoordinator.lastAlignedFace {
+                        Image(uiImage: aligned)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 112, height: 112)
+                            .border(Color.gray)
+                    }
                 }
                 .padding()
                 .background(Color.gray.opacity(0.1))
@@ -197,6 +223,15 @@ struct MainView: View {
                 stopCollectingEmbeddings()
             }
         }
+        .onReceive(sessionCoordinator.$sessionToggleRequestedAt) { requestedAt in
+            guard requestedAt != nil else { return }
+            toggleSession()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sampleFacesReimported)) { _ in
+            resetFaceMatchingState()
+            loadFaceEmbeddings()
+            print("Sample faces re-imported; embedding indexes reloaded")
+        }
         .onAppear {
             loadFaceEmbeddings()
 
@@ -206,6 +241,18 @@ struct MainView: View {
         .onDisappear {
             // Stop the timer when the view disappears
             backCameraFaceTimer?.invalidate()
+        }
+    }
+
+    private var mostSalientDockPerson: DockAccessory.TrackedPerson? {
+        sessionCoordinator.trackedSubjects.compactMap { subject in
+            if case .person(let person) = subject {
+                return person
+            }
+            return nil
+        }
+        .min { lhs, rhs in
+            (lhs.saliencyRank ?? Int.max) < (rhs.saliencyRank ?? Int.max)
         }
     }
 
@@ -226,6 +273,14 @@ struct MainView: View {
             Text("Tracking button: \(sessionCoordinator.trackingButtonEnabled ? "On" : "Off")")
             Text("System tracking: \(sessionCoordinator.isSystemTrackingEnabled ? "On" : "Off")")
             Text("Framing: \(sessionCoordinator.currentFramingMode)")
+
+            if sessionCoordinator.gimbalStandbySuspected {
+                TimelineView(.periodic(from: Date(), by: 1.0)) { context in
+                    Text("⚠️ Gimbal standby suspected — press a button on the dock to wake (\(gimbalStandbyAgeText(at: context.date)))")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+            }
 
             if let lastDockKitError = sessionCoordinator.lastDockKitError {
                 Text(lastDockKitError)
@@ -265,6 +320,15 @@ struct MainView: View {
         return name
     }
 
+    private func gimbalStandbyAgeText(at date: Date) -> String {
+        guard let lastTrackingUpdateAt = sessionCoordinator.lastTrackingUpdateAt else {
+            return "no tracking updates yet"
+        }
+
+        let age = max(0, Int(date.timeIntervalSince(lastTrackingUpdateAt)))
+        return "no updates for \(age)s"
+    }
+
     private func toggleSession() {
         if isSessionActive {
             audioCoordinator.endSession()
@@ -275,19 +339,20 @@ struct MainView: View {
     }
 
     private func resetDatabase() {
-        // Clear the database
-        DBHelper.shared.clearDatabase()
+        DBHelper.shared.resetAndReimport()
 
+        resetFaceMatchingState()
+        loadFaceEmbeddings()
+
+        print("Database reset completed")
+    }
+
+    private func resetFaceMatchingState() {
         // Reset state variables
         faceEmbeddings = []
         averageFaceEmbedding = nil
         firstEmbeddingCaptured = false
         embeddingMatchLog = []
-
-        // Reinitialize the embedding index
-        embeddingIndex = EmbeddingIndex(name: "FaceEmbeddings", dim: 512)
-
-        print("Database reset completed")
     }
 
     private func startCollectingEmbeddings() {
@@ -322,12 +387,12 @@ struct MainView: View {
             }) {
                 if let embedding = Self.biggestFace(in: faceIdentifier.findFaces(image: capturedImage)) {
                     DispatchQueue.main.async {
-                        self.faceEmbeddings.append(embedding.1)
+                        self.faceEmbeddings.append(embedding.embedding)
                         
                         // If this is the first embedding captured during this speech session
                         if !self.firstEmbeddingCaptured {
                             self.firstEmbeddingCaptured = true
-                            if let matchedUser = self.matchFaceToUser(embedding.1) {
+                            if let matchedUser = self.matchFaceToUser(embedding.embedding) {
                                 self.audioCoordinator.sendProbableUserMessage(matchedUser)
                             } else {
                                 self.audioCoordinator.sendProbableUserMessage(nil)
@@ -383,15 +448,16 @@ struct MainView: View {
         return UIImage(contentsOfFile: fileURL.path)
     }
 
-    private static func biggestFace(in faces: [(CGRect, [Float])]) -> (CGRect, [Float])? {
+    private static func biggestFace(in faces: [(bbox: CGRect, embedding: [Float], aligned: CGImage)]) -> (bbox: CGRect, embedding: [Float], aligned: CGImage)? {
         faces.max { lhs, rhs in
-            lhs.0.width * lhs.0.height < rhs.0.width * rhs.0.height
+            lhs.bbox.width * lhs.bbox.height < rhs.bbox.width * rhs.bbox.height
         }
     }
 
     private func loadFaceEmbeddings() {
-        // Initialize the EmbeddingIndex
-        embeddingIndex = EmbeddingIndex(name: "FaceEmbeddings", dim: 512) // Assuming 512-dimensional embeddings
+        // Initialize the EmbeddingIndexes
+        embeddingIndex = EmbeddingIndex(name: "FaceEmbeddings", dim: 512)
+        userEmbeddingIndex = EmbeddingIndex(name: "UserEmbeddings", dim: 512)
 
         // Load existing embeddings from the database
         let embeddings = DBHelper.shared.getAllFaceEmbeddings()
@@ -400,6 +466,8 @@ struct MainView: View {
         }
 
         print("Loaded \(embeddings.count) face embeddings into the index")
+        updateUserEmbeddingIndex()
+        sessionCoordinator.attachEmbeddingIndexes(face: embeddingIndex, user: userEmbeddingIndex)
     }
 
     // Add a new function to update the user embedding index
@@ -450,7 +518,7 @@ struct MainView: View {
             let capturedImage = try await sessionCoordinator.captureImage(from: "back")
             if let image = UIImage(data: capturedImage),
                let embedding = Self.biggestFace(in: faceIdentifier.findFaces(image: image)) {
-                if let matchedUser = matchFaceToUser(embedding.1) {
+                if let matchedUser = matchFaceToUser(embedding.embedding) {
                     DispatchQueue.main.async {
                         self.bestMatchName = matchedUser.name
                     }
@@ -472,5 +540,4 @@ struct MainView: View {
 
 #Preview {
     ContentView()
-        .modelContainer(for: Item.self, inMemory: true)
 }
