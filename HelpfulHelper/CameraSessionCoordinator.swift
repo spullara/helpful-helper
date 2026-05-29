@@ -10,6 +10,7 @@ import DockKit
 import CoreImage
 import UIKit
 import SwiftUI
+import Vision
 
 enum DockConnectionState: String {
     case unknown
@@ -23,6 +24,9 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var latestFrontFrame: CVPixelBuffer?
     private var latestBackFrame: CVPixelBuffer?
     private let frameBufferLock = NSLock()
+    private var faceDetectionTimer: Timer?
+    private let faceDetectionQueue = DispatchQueue(label: "faceDetectionQueue", qos: .userInitiated, attributes: .concurrent)
+    private var faceDetectionInFlight = false
     
     private var multiCamSession: AVCaptureMultiCamSession?
     private var frontPreviewLayer: AVCaptureVideoPreviewLayer?
@@ -37,9 +41,24 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var frontVideoOutput: AVCaptureVideoDataOutput?
     private var backVideoOutput: AVCaptureVideoDataOutput?
     private var gimbalStandbyWatchdogTimer: Timer?
+    private var livePresenceTimer: Timer?
+    private var livePresenceInFlight = false
+    private var lastLiveFaceDetectedAt: Date?
+    private let livePresenceFaces = Faces()
+    private let liveConfidenceWindowSize = 10
+    private var liveSpeakingSamples: [Double] = []
+    private var liveLookingSamples: [Double] = []
+    private weak var faceEmbeddingIndex: EmbeddingIndex?
+    private weak var userEmbeddingIndex: EmbeddingIndex?
     @Published var trackedSubjects: [DockAccessory.TrackedSubjectType] = []
+    @Published var frontFaceObservations: [VNFaceObservation] = []
+    @Published var backFaceObservations: [VNFaceObservation] = []
     @Published var lastTrackingUpdateAt: Date?
     @Published var gimbalStandbySuspected: Bool = false
+    @Published var liveSpeakingConfidence: Double = 0
+    @Published var liveLookingConfidence: Double = 0
+    @Published var liveFaceDetected: Bool = false
+    @Published var liveProbableUser: String = "Unknown"
     @Published var dockState: DockConnectionState = .unknown
     @Published var accessoryName: String?
     @Published var firmwareVersion: String?
@@ -53,10 +72,13 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         setupSession()
         monitorDockAccessories()
         startGimbalStandbyWatchdog()
+        startLivePresenceTimer()
     }
 
     deinit {
+        stopLivePresence()
         gimbalStandbyWatchdogTimer?.invalidate()
+        faceDetectionTimer?.invalidate()
     }
     
     private func setupSession() {
@@ -100,8 +122,81 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         DispatchQueue.global(qos: .userInitiated).async {
             session.startRunning()
         }
+        startFaceDetectionTimer()
         
         print("Camera session setup completed")
+    }
+
+    private func startFaceDetectionTimer() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+
+            self.faceDetectionTimer?.invalidate()
+            self.faceDetectionTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                self?.detectFacesInLatestFrames()
+            }
+        }
+    }
+
+    private func detectFacesInLatestFrames() {
+        guard !faceDetectionInFlight else { return }
+
+        let (frontFrame, backFrame) = latestFrameSnapshot()
+        guard frontFrame != nil || backFrame != nil else {
+            frontFaceObservations = []
+            backFaceObservations = []
+            return
+        }
+
+        faceDetectionInFlight = true
+
+        let group = DispatchGroup()
+        var frontResults: [VNFaceObservation] = []
+        var backResults: [VNFaceObservation] = []
+
+        if let frontFrame {
+            group.enter()
+            faceDetectionQueue.async {
+                frontResults = Self.detectFaceObservations(in: frontFrame, orientation: .right)
+                group.leave()
+            }
+        }
+
+        if let backFrame {
+            group.enter()
+            faceDetectionQueue.async {
+                backResults = Self.detectFaceObservations(in: backFrame, orientation: .right)
+                group.leave()
+            }
+        }
+
+        group.notify(queue: .main) { [weak self] in
+            guard let self else { return }
+
+            self.faceDetectionInFlight = false
+            self.frontFaceObservations = frontResults
+            self.backFaceObservations = backResults
+        }
+    }
+
+    private func latestFrameSnapshot() -> (front: CVPixelBuffer?, back: CVPixelBuffer?) {
+        frameBufferLock.lock()
+        defer { frameBufferLock.unlock() }
+
+        return (front: latestFrontFrame, back: latestBackFrame)
+    }
+
+    private static func detectFaceObservations(in pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) -> [VNFaceObservation] {
+        let landmarkRequest = VNDetectFaceLandmarksRequest()
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: orientation, options: [:])
+
+        do {
+            try handler.perform([landmarkRequest])
+            return (landmarkRequest.results ?? []).filter { $0.confidence >= 0.5 }
+        } catch {
+            print("Face landmark detection failed: \(error)")
+            return []
+        }
     }
     
     private func setupCameraPreview(for position: AVCaptureDevice.Position, input: AVCaptureDeviceInput, in session: AVCaptureMultiCamSession) {
@@ -266,6 +361,139 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         }
     }
 
+    private func startLivePresenceTimer() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+
+            self.livePresenceTimer?.invalidate()
+            self.livePresenceTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                self?.tickLivePresence()
+            }
+        }
+    }
+
+    func stopLivePresence() {
+        livePresenceTimer?.invalidate()
+        livePresenceTimer = nil
+        livePresenceInFlight = false
+    }
+
+    func attachEmbeddingIndexes(face: EmbeddingIndex, user: EmbeddingIndex) {
+        faceEmbeddingIndex = face
+        userEmbeddingIndex = user
+    }
+
+    private func tickLivePresence() {
+        guard !livePresenceInFlight else { return }
+        livePresenceInFlight = true
+
+        Task { [weak self] in
+            await self?.updateLivePresenceFromFrontCamera()
+        }
+    }
+
+    private func updateLivePresenceFromFrontCamera() async {
+        do {
+            let imageData = try await captureImage(from: "front")
+            if let image = UIImage(data: imageData),
+               let face = Self.biggestFace(in: livePresenceFaces.findFaces(image: image)) {
+                await MainActor.run {
+                    lastLiveFaceDetectedAt = Date()
+                    liveFaceDetected = true
+                    liveProbableUser = matchLiveFaceToUser(face.1) ?? "Unknown"
+                }
+            } else {
+                await markNoLiveFaceDetected()
+            }
+        } catch {
+            await markNoLiveFaceDetected()
+        }
+
+        await finishLivePresenceTick()
+    }
+
+    @MainActor
+    private func finishLivePresenceTick() {
+        livePresenceInFlight = false
+    }
+
+    @MainActor
+    private func markNoLiveFaceDetected() {
+        let shouldClear: Bool
+        if let lastLiveFaceDetectedAt {
+            shouldClear = Date().timeIntervalSince(lastLiveFaceDetectedAt) >= 3.0
+        } else {
+            shouldClear = true
+        }
+
+        if shouldClear {
+            liveFaceDetected = false
+            liveProbableUser = "Unknown"
+        }
+    }
+
+    @MainActor
+    private func updateLiveConfidenceSamples(from subjects: [DockAccessory.TrackedSubjectType]) {
+        let person = Self.topSaliencyPerson(in: subjects)
+        liveSpeakingSamples.append(person?.speakingConfidence ?? 0)
+        liveLookingSamples.append(person?.lookingAtCameraConfidence ?? 0)
+
+        if liveSpeakingSamples.count > liveConfidenceWindowSize {
+            liveSpeakingSamples.removeFirst(liveSpeakingSamples.count - liveConfidenceWindowSize)
+        }
+        if liveLookingSamples.count > liveConfidenceWindowSize {
+            liveLookingSamples.removeFirst(liveLookingSamples.count - liveConfidenceWindowSize)
+        }
+
+        liveSpeakingConfidence = liveSpeakingSamples.reduce(0, +) / Double(liveSpeakingSamples.count)
+        liveLookingConfidence = liveLookingSamples.reduce(0, +) / Double(liveLookingSamples.count)
+    }
+
+    private func matchLiveFaceToUser(_ faceEmbedding: [Float]) -> String? {
+        let userMatch = bestEmbeddingIndexMatch(in: userEmbeddingIndex, for: faceEmbedding)
+        let faceMatch = bestEmbeddingIndexMatch(in: faceEmbeddingIndex, for: faceEmbedding)
+
+        if let userMatch {
+            return userMatch.identifier
+        }
+
+        if faceMatch != nil,
+           let (matchedUser, _) = DBHelper.shared.findBestMatchingUser(for: faceEmbedding) {
+            return matchedUser.name
+        }
+
+        return nil
+    }
+
+    private func bestEmbeddingIndexMatch(in index: EmbeddingIndex?, for embedding: [Float]) -> (identifier: String, score: Float)? {
+        guard let index, index.getCount() > 0,
+              let result = index.search(vector: embedding, k: 1).first,
+              result.0 >= 0,
+              result.0 < index.getCount() else {
+            return nil
+        }
+
+        return (index.getLocalIdentifier(result.0), result.1)
+    }
+
+    private static func topSaliencyPerson(in subjects: [DockAccessory.TrackedSubjectType]) -> DockAccessory.TrackedPerson? {
+        subjects.compactMap { subject in
+            if case .person(let person) = subject {
+                return person
+            }
+            return nil
+        }
+        .min { lhs, rhs in
+            (lhs.saliencyRank ?? Int.max) < (rhs.saliencyRank ?? Int.max)
+        }
+    }
+
+    private static func biggestFace(in faces: [(CGRect, [Float])]) -> (CGRect, [Float])? {
+        faces.max { lhs, rhs in
+            lhs.0.width * lhs.0.height < rhs.0.width * rhs.0.height
+        }
+    }
+
     @MainActor
     private func updateSystemTrackingState() {
         isSystemTrackingEnabled = DockAccessoryManager.shared.isSystemTrackingEnabled
@@ -318,6 +546,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         lastTrackingUpdateAt = Date()
         gimbalStandbySuspected = false
         trackedSubjects = trackingState.trackedSubjects
+        updateLiveConfidenceSamples(from: trackingState.trackedSubjects)
     }
     
     // Public accessors
