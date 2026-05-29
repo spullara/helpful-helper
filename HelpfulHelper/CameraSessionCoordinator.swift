@@ -54,9 +54,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var lastLiveFaceDetectedAt: Date?
     private var lastTop3LogAt: Date?
     private var didLogOrientation = false
-    private var liveMatchThreshold: Float = 0.40
     private let livePresenceFaces = Faces()
-    private let liveConfidenceWindowSize = 10
+    private let liveConfidenceWindowSize = 3
     private var liveSpeakingSamples: [Double] = []
     private var liveLookingSamples: [Double] = []
     private weak var faceEmbeddingIndex: EmbeddingIndex?
@@ -474,6 +473,20 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         userEmbeddingIndex = user
     }
 
+    func identifyFaces(in jpegData: Data) -> [(name: String, score: Float, bbox: CGRect)] {
+        guard let image = UIImage(data: jpegData) else { return [] }
+
+        let threshold = currentLiveMatchThreshold()
+        return livePresenceFaces.findFaces(image: image).map { face in
+            guard let bestMatch = bestLiveIdentityMatch(for: face.embedding) else {
+                return (name: "unknown", score: 0, bbox: face.bbox)
+            }
+
+            let name = bestMatch.score >= threshold ? (bestMatch.name ?? "unknown") : "unknown"
+            return (name: name, score: bestMatch.score, bbox: face.bbox)
+        }
+    }
+
     private func tickLivePresence() {
         guard !livePresenceInFlight else { return }
         livePresenceInFlight = true
@@ -554,52 +567,60 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     }
 
     private func matchLiveFaceToUser(_ faceEmbedding: [Float]) -> (name: String, score: Float)? {
-        refreshLiveMatchThreshold()
-        logTop3UserMatchesIfNeeded(for: faceEmbedding)
+        logTop3MatchesIfNeeded(for: faceEmbedding)
 
-        let userMatch = bestEmbeddingIndexMatch(in: userEmbeddingIndex, for: faceEmbedding)
-        let faceMatch = bestEmbeddingIndexMatch(in: faceEmbeddingIndex, for: faceEmbedding).map { match in
-            if let (matchedUser, _) = DBHelper.shared.findBestMatchingUser(for: faceEmbedding) {
-                return (identifier: matchedUser.name, score: match.score)
-            }
-            return match
-        }
-
-        guard let bestMatch = [userMatch, faceMatch].compactMap({ $0 }).max(by: { $0.score < $1.score }) else {
+        guard let bestMatch = bestLiveIdentityMatch(for: faceEmbedding) else {
             return nil
         }
 
-        if bestMatch.score >= liveMatchThreshold {
-            return (name: bestMatch.identifier, score: bestMatch.score)
+        if bestMatch.score >= currentLiveMatchThreshold(), let name = bestMatch.name {
+            return (name: name, score: bestMatch.score)
         }
 
         return (name: "Unknown", score: bestMatch.score)
     }
 
-    private func refreshLiveMatchThreshold() {
+    private func currentLiveMatchThreshold() -> Float {
         if UserDefaults.standard.object(forKey: "liveMatchThreshold") == nil {
-            liveMatchThreshold = 0.40
-        } else {
-            liveMatchThreshold = Float(UserDefaults.standard.double(forKey: "liveMatchThreshold"))
+            return 0.40
         }
+
+        return Float(UserDefaults.standard.double(forKey: "liveMatchThreshold"))
     }
 
-    private func logTop3UserMatchesIfNeeded(for embedding: [Float]) {
+    private func logTop3MatchesIfNeeded(for embedding: [Float]) {
         let now = Date()
         guard now.timeIntervalSince(lastTop3LogAt ?? .distantPast) >= 5 else { return }
 
         lastTop3LogAt = now
-        guard let index = userEmbeddingIndex, index.getCount() > 0 else {
-            print("[FaceMatch] top3 user=[]")
-            return
-        }
+        let userMatches = formattedTopMatches(in: userEmbeddingIndex, for: embedding)
+        let faceMatches = formattedTopMatches(in: faceEmbeddingIndex, for: embedding)
+        print("[FaceMatch] top3 user=[\(userMatches)] face=[\(faceMatches)]")
+    }
 
+    private func formattedTopMatches(in index: EmbeddingIndex?, for embedding: [Float]) -> String {
+        guard let index, index.getCount() > 0 else { return "" }
         let matches = index.search(vector: embedding, k: 3).compactMap { result -> (String, Float)? in
             guard result.0 >= 0, result.0 < index.getCount() else { return nil }
             return (index.getLocalIdentifier(result.0), result.1)
         }
-        let formatted = matches.map { "(\($0.0), \($0.1))" }.joined(separator: ", ")
-        print("[FaceMatch] top3 user=[\(formatted)]")
+
+        return matches.map { "(\($0.0), \(String(format: "%.3f", Double($0.1))))" }.joined(separator: ", ")
+    }
+
+    private func bestLiveIdentityMatch(for faceEmbedding: [Float]) -> (name: String?, score: Float)? {
+        var matches: [(name: String?, score: Float)] = []
+
+        if let userMatch = bestEmbeddingIndexMatch(in: userEmbeddingIndex, for: faceEmbedding) {
+            matches.append((name: userMatch.identifier, score: userMatch.score))
+        }
+
+        if let faceMatch = bestEmbeddingIndexMatch(in: faceEmbeddingIndex, for: faceEmbedding) {
+            let resolvedName = DBHelper.shared.findBestMatchingUser(for: faceEmbedding)?.0.name
+            matches.append((name: resolvedName, score: faceMatch.score))
+        }
+
+        return matches.max { $0.score < $1.score }
     }
 
     private func bestEmbeddingIndexMatch(in index: EmbeddingIndex?, for embedding: [Float]) -> (identifier: String, score: Float)? {

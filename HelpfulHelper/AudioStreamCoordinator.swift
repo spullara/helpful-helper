@@ -45,7 +45,6 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     private var confidenceAccumulator: (speaking: Double, looking: Double) = (0, 0)
     private var confidenceSampleCount: Int = 0
     @Published var isSpeechActive: Bool = false
-    @Published var probableUser: (name: String, similarity: Double)?
 
     private let systemMessage = """
         You are an AI assistant named "Holly" embodied in a robotic device mounted on a movable dock.
@@ -381,43 +380,23 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         }
     }
 
-    func sendProbableUserMessage(_ probableUser: (name: String, similarity: Double)?) {
-        var userInfo = "We aren't sure who the user might be. Might be someone new."
-        if let user = probableUser, user.similarity > 0.9 {
-            userInfo = "The person you are talking to is likely \(user.name). Use their first name when speaking to them."
-        }
-        
-        let message = "(This is an automated message: \(userInfo))"
-        
-        let messageEvent: [String: Any] = [
-            "type": "conversation.item.create",
-            "item": [
-                "type": "message",
-                "role": "user",
-                "content": [
-                    [
-                        "type": "input_text",
-                        "text": message
-                    ]
-                ]
-            ]
-        ]
-        
-        print("Sending probable user message: \(message)")
-        
-        sendWebSocketMessage(messageEvent) { error in
-            if let error = error {
-                print("Failed to send probable user message: \(error)")
-            } else {
-                print("Probable user message sent successfully")
-            }
-        }
-    }
-
     private func sendCameraFramesToRealtime() async throws {
         async let frontImageData: Data = cameraCoordinator.captureImage(from: "front")
         async let backImageData: Data = cameraCoordinator.captureImage(from: "back")
         let (frontData, backData) = try await (frontImageData, backImageData)
+
+        let frontAnnotations = cameraCoordinator.identifyFaces(in: frontData)
+        let backAnnotations = cameraCoordinator.identifyFaces(in: backData)
+        let annotationText = [
+            formatFaceAnnotations(cameraLabel: "Front camera:", annotations: frontAnnotations),
+            formatFaceAnnotations(cameraLabel: "Back camera:", annotations: backAnnotations)
+        ].joined(separator: "\n")
+
+        let frameContext = """
+        (System) Live camera frames attached. First image: front camera (faces the user). Second image: back camera (looks away from the user).
+        Bbox values are top-left origin, normalized 0–1: x, y, width, height.
+        \(annotationText)
+        """
 
         let messageEvent: [String: Any] = [
             "type": "conversation.item.create",
@@ -437,7 +416,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
                     ],
                     [
                         "type": "input_text",
-                        "text": "(System) Live camera frames attached. First image: front camera (faces the user). Second image: back camera (looks away from the user)."
+                        "text": frameContext
                     ]
                 ]
             ]
@@ -450,6 +429,23 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
                 print("Camera frames sent successfully")
             }
         }
+    }
+
+    private func formatFaceAnnotations(
+        cameraLabel: String,
+        annotations: [(name: String, score: Float, bbox: CGRect)]
+    ) -> String {
+        guard !annotations.isEmpty else {
+            return "\(cameraLabel) (no faces detected)"
+        }
+
+        let formattedAnnotations = annotations.map { annotation in
+            let bbox = annotation.bbox
+            let topLeftY = 1.0 - (bbox.origin.y + bbox.height)
+            return "\(annotation.name) (\(String(format: "%.2f", Double(annotation.score)))) at x=\(String(format: "%.2f", Double(bbox.origin.x))),y=\(String(format: "%.2f", Double(topLeftY))),w=\(String(format: "%.2f", Double(bbox.width))),h=\(String(format: "%.2f", Double(bbox.height)))"
+        }.joined(separator: "; ")
+
+        return "\(cameraLabel) \(formattedAnnotations)"
     }
 
     private func handleFunctionCall(name: String, callId: String, arguments: String) {
