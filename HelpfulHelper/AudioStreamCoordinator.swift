@@ -67,6 +67,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
 
         Use this capability to enhance your interactions and provide more contextual responses.
         Use your 'webSearch' tool to get access to real time information.
+        Speak briskly and concisely. Prefer short sentences and avoid filler.
         
         You should have the demeanor of a professional executive assistant. Not cheerful, just matter of fact and professonal.
         """
@@ -188,6 +189,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     }
     
     private func sendSessionConfiguration() {
+        let speechRate = UserDefaults.standard.object(forKey: "assistantSpeechRate") as? Double ?? 1.15
         let config: [String: Any] = [
             "type": "session.update",
             "session": [
@@ -214,7 +216,8 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
                             "type": "audio/pcm",
                             "rate": 24000
                         ],
-                        "voice": "sage"
+                        "voice": "sage",
+                        "speed": speechRate
                     ]
                 ],
             ]

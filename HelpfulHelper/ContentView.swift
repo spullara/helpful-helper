@@ -49,7 +49,6 @@ struct MainView: View {
     @State private var faceEmbeddings: [[Float]] = []
     @State private var embeddingTimer: Timer?
     @State private var averageFaceEmbedding: [Float]?
-    @State private var firstEmbeddingCaptured = false
 
     // Add a new property for the EmbeddingIndex
     @State private var embeddingIndex = EmbeddingIndex(name: "FaceEmbeddings", dim: 512)
@@ -183,16 +182,23 @@ struct MainView: View {
                 }
                 .padding()
 
-                VStack {
-                    Text("Speaking: \(sessionCoordinator.liveSpeakingConfidence, specifier: "%.2f")")
-                    Text("Looking: \(sessionCoordinator.liveLookingConfidence, specifier: "%.2f")")
-                    Text("Face Captured: \(sessionCoordinator.liveFaceDetected ? "true" : "false")")
-                    Text("Probable User: \(sessionCoordinator.liveProbableUser) (\(sessionCoordinator.liveProbableUserScore, specifier: "%.2f"))")
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading) {
+                        Text("Speaking: \(sessionCoordinator.liveSpeakingConfidence, specifier: "%.2f")")
+                        Text("Looking: \(sessionCoordinator.liveLookingConfidence, specifier: "%.2f")")
+                        Text("Face Captured: \(sessionCoordinator.liveFaceDetected ? "true" : "false")")
+                        Text("Probable User: \(sessionCoordinator.liveProbableUser) (\(sessionCoordinator.liveProbableUserScore, specifier: "%.2f"))")
+                    }
+
                     if let aligned = sessionCoordinator.lastAlignedFace {
                         Image(uiImage: aligned)
                             .interpolation(.none)
                             .resizable()
                             .scaledToFit()
+                            .frame(width: 112, height: 112)
+                            .border(Color.gray)
+                    } else {
+                        Color.gray.opacity(0.2)
                             .frame(width: 112, height: 112)
                             .border(Color.gray)
                     }
@@ -257,76 +263,19 @@ struct MainView: View {
     }
 
     private var dockKitStatusPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Circle()
-                    .fill(dockStatusColor)
-                    .frame(width: 12, height: 12)
-                Text("DockKit")
-                    .font(.headline)
-                Spacer()
-            }
-
-            Text(dockAccessorySummary)
-                .font(.subheadline)
-
-            Text("Tracking button: \(sessionCoordinator.trackingButtonEnabled ? "On" : "Off")")
-            Text("System tracking: \(sessionCoordinator.isSystemTrackingEnabled ? "On" : "Off")")
-            Text("Framing: \(sessionCoordinator.currentFramingMode)")
-
-            if sessionCoordinator.gimbalStandbySuspected {
-                TimelineView(.periodic(from: Date(), by: 1.0)) { context in
-                    Text("⚠️ Gimbal standby suspected — press a button on the dock to wake (\(gimbalStandbyAgeText(at: context.date)))")
-                        .font(.caption)
-                        .foregroundColor(.orange)
-                }
-            }
-
-            if let lastDockKitError = sessionCoordinator.lastDockKitError {
-                Text(lastDockKitError)
-                    .font(.caption)
-                    .foregroundColor(.red)
-            }
+        HStack {
+            Circle()
+                .fill(sessionCoordinator.dockState == .docked && sessionCoordinator.lastDockKitError == nil && !sessionCoordinator.gimbalStandbySuspected ? Color.green : Color.red)
+                .frame(width: 12, height: 12)
+            Text("DockKit")
+                .font(.headline)
+            Spacer()
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.gray.opacity(0.1))
         .cornerRadius(12)
         .padding(.horizontal)
-    }
-
-    private var dockStatusColor: Color {
-        if sessionCoordinator.lastDockKitError != nil {
-            return .orange
-        }
-
-        switch sessionCoordinator.dockState {
-        case .docked:
-            return .green
-        case .undocked, .unknown:
-            return .gray
-        }
-    }
-
-    private var dockAccessorySummary: String {
-        guard sessionCoordinator.dockState == .docked else {
-            return "No dock connected"
-        }
-
-        let name = sessionCoordinator.accessoryName ?? "Dock connected"
-        if let firmwareVersion = sessionCoordinator.firmwareVersion, !firmwareVersion.isEmpty {
-            return "\(name) • Firmware \(firmwareVersion)"
-        }
-        return name
-    }
-
-    private func gimbalStandbyAgeText(at date: Date) -> String {
-        guard let lastTrackingUpdateAt = sessionCoordinator.lastTrackingUpdateAt else {
-            return "no tracking updates yet"
-        }
-
-        let age = max(0, Int(date.timeIntervalSince(lastTrackingUpdateAt)))
-        return "no updates for \(age)s"
     }
 
     private func toggleSession() {
@@ -351,7 +300,6 @@ struct MainView: View {
         // Reset state variables
         faceEmbeddings = []
         averageFaceEmbedding = nil
-        firstEmbeddingCaptured = false
         embeddingMatchLog = []
     }
 
@@ -388,16 +336,6 @@ struct MainView: View {
                 if let embedding = Self.biggestFace(in: faceIdentifier.findFaces(image: capturedImage)) {
                     DispatchQueue.main.async {
                         self.faceEmbeddings.append(embedding.embedding)
-                        
-                        // If this is the first embedding captured during this speech session
-                        if !self.firstEmbeddingCaptured {
-                            self.firstEmbeddingCaptured = true
-                            if let matchedUser = self.matchFaceToUser(embedding.embedding) {
-                                self.audioCoordinator.sendProbableUserMessage(matchedUser)
-                            } else {
-                                self.audioCoordinator.sendProbableUserMessage(nil)
-                            }
-                        }
                     }
                 }
             }
@@ -432,7 +370,6 @@ struct MainView: View {
                             self.probableUser = matchedUser.name
                         }
                     }
-                    firstEmbeddingCaptured = false
                 }
             } catch {
                 print("Error capturing face image: \(error)")
