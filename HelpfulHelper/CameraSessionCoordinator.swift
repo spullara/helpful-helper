@@ -52,6 +52,9 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var livePresenceTimer: Timer?
     private var livePresenceInFlight = false
     private var lastLiveFaceDetectedAt: Date?
+    private var lastTop3LogAt: Date?
+    private var didLogOrientation = false
+    private var liveMatchThreshold: Float = 0.40
     private let livePresenceFaces = Faces()
     private let liveConfidenceWindowSize = 10
     private var liveSpeakingSamples: [Double] = []
@@ -67,6 +70,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     @Published var liveLookingConfidence: Double = 0
     @Published var liveFaceDetected: Bool = false
     @Published var liveProbableUser: String = "Unknown"
+    @Published var liveProbableUserScore: Float = 0
+    @Published var lastAlignedFace: UIImage? = nil
     @Published var dockState: DockConnectionState = .unknown
     @Published var accessoryName: String?
     @Published var firmwareVersion: String?
@@ -483,10 +488,21 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             let imageData = try await captureImage(from: "front")
             if let image = UIImage(data: imageData),
                let face = Self.biggestFace(in: livePresenceFaces.findFaces(image: image)) {
+                let match = matchLiveFaceToUser(face.embedding)
+                let alignedImage = UIImage(cgImage: face.aligned)
+
+                if !didLogOrientation {
+                    let alignedSize = CGSize(width: CGFloat(face.aligned.width), height: CGFloat(face.aligned.height))
+                    print("[FaceDebug] device.orientation=\(UIDevice.current.orientation.rawValue), uiImage.orientation=\(image.imageOrientation.rawValue), image.size=\(image.size), alignedSize=\(alignedSize)")
+                    didLogOrientation = true
+                }
+
                 await MainActor.run {
                     lastLiveFaceDetectedAt = Date()
                     liveFaceDetected = true
-                    liveProbableUser = matchLiveFaceToUser(face.1) ?? "Unknown"
+                    liveProbableUser = match?.name ?? "Unknown"
+                    liveProbableUserScore = match?.score ?? 0
+                    lastAlignedFace = alignedImage
                 }
             } else {
                 await markNoLiveFaceDetected()
@@ -515,6 +531,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         if shouldClear {
             liveFaceDetected = false
             liveProbableUser = "Unknown"
+            liveProbableUserScore = 0
+            lastAlignedFace = nil
         }
     }
 
@@ -535,20 +553,53 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         liveLookingConfidence = liveLookingSamples.reduce(0, +) / Double(liveLookingSamples.count)
     }
 
-    private func matchLiveFaceToUser(_ faceEmbedding: [Float]) -> String? {
+    private func matchLiveFaceToUser(_ faceEmbedding: [Float]) -> (name: String, score: Float)? {
+        refreshLiveMatchThreshold()
+        logTop3UserMatchesIfNeeded(for: faceEmbedding)
+
         let userMatch = bestEmbeddingIndexMatch(in: userEmbeddingIndex, for: faceEmbedding)
-        let faceMatch = bestEmbeddingIndexMatch(in: faceEmbeddingIndex, for: faceEmbedding)
-
-        if let userMatch {
-            return userMatch.identifier
+        let faceMatch = bestEmbeddingIndexMatch(in: faceEmbeddingIndex, for: faceEmbedding).map { match in
+            if let (matchedUser, _) = DBHelper.shared.findBestMatchingUser(for: faceEmbedding) {
+                return (identifier: matchedUser.name, score: match.score)
+            }
+            return match
         }
 
-        if faceMatch != nil,
-           let (matchedUser, _) = DBHelper.shared.findBestMatchingUser(for: faceEmbedding) {
-            return matchedUser.name
+        guard let bestMatch = [userMatch, faceMatch].compactMap({ $0 }).max(by: { $0.score < $1.score }) else {
+            return nil
         }
 
-        return nil
+        if bestMatch.score >= liveMatchThreshold {
+            return (name: bestMatch.identifier, score: bestMatch.score)
+        }
+
+        return (name: "Unknown", score: bestMatch.score)
+    }
+
+    private func refreshLiveMatchThreshold() {
+        if UserDefaults.standard.object(forKey: "liveMatchThreshold") == nil {
+            liveMatchThreshold = 0.40
+        } else {
+            liveMatchThreshold = Float(UserDefaults.standard.double(forKey: "liveMatchThreshold"))
+        }
+    }
+
+    private func logTop3UserMatchesIfNeeded(for embedding: [Float]) {
+        let now = Date()
+        guard now.timeIntervalSince(lastTop3LogAt ?? .distantPast) >= 5 else { return }
+
+        lastTop3LogAt = now
+        guard let index = userEmbeddingIndex, index.getCount() > 0 else {
+            print("[FaceMatch] top3 user=[]")
+            return
+        }
+
+        let matches = index.search(vector: embedding, k: 3).compactMap { result -> (String, Float)? in
+            guard result.0 >= 0, result.0 < index.getCount() else { return nil }
+            return (index.getLocalIdentifier(result.0), result.1)
+        }
+        let formatted = matches.map { "(\($0.0), \($0.1))" }.joined(separator: ", ")
+        print("[FaceMatch] top3 user=[\(formatted)]")
     }
 
     private func bestEmbeddingIndexMatch(in index: EmbeddingIndex?, for embedding: [Float]) -> (identifier: String, score: Float)? {
@@ -574,9 +625,9 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         }
     }
 
-    private static func biggestFace(in faces: [(CGRect, [Float])]) -> (CGRect, [Float])? {
+    private static func biggestFace(in faces: [(bbox: CGRect, embedding: [Float], aligned: CGImage)]) -> (bbox: CGRect, embedding: [Float], aligned: CGImage)? {
         faces.max { lhs, rhs in
-            lhs.0.width * lhs.0.height < rhs.0.width * rhs.0.height
+            lhs.bbox.width * lhs.bbox.height < rhs.bbox.width * rhs.bbox.height
         }
     }
 
