@@ -37,6 +37,10 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var faceDetectionInFlight = false
     
     private var multiCamSession: AVCaptureMultiCamSession?
+    private let cameraQueue = DispatchQueue(label: "cameraQueue", qos: .userInitiated)
+    private let imageContext = CIContext()
+    private var hasNewFrame = false
+    private var secondsWithoutFrames = 0
     private var frontPreviewLayer: AVCaptureVideoPreviewLayer?
     private var backPreviewLayer: AVCaptureVideoPreviewLayer?
     private var metadataOutput: AVCaptureMetadataOutput?
@@ -147,12 +151,56 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         self.multiCamSession = session
         
         // Start the session
-        DispatchQueue.global(qos: .userInitiated).async {
+        cameraQueue.async {
             session.startRunning()
         }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(cameraFailed),
+            name: AVCaptureSession.runtimeErrorNotification,
+            object: session
+        )
         startFaceDetectionTimer()
         
         print("Camera session setup completed")
+    }
+
+    @objc private func cameraFailed(_ notification: Notification) {
+        print("[Camera] Failed at \(Date()): \(String(describing: notification.userInfo?[AVCaptureSessionErrorKey]))")
+        DispatchQueue.main.async { [weak self] in self?.restartCameras() }
+    }
+
+    /// The camera service can stop without an error, so this also looks for missing frames. It runs each second.
+    private func checkCameras() {
+        guard let multiCamSession, !multiCamSession.isInterrupted else {
+            secondsWithoutFrames = 0
+            return
+        }
+        frameBufferLock.lock()
+        let isReceiving = hasNewFrame
+        hasNewFrame = false
+        frameBufferLock.unlock()
+
+        secondsWithoutFrames = isReceiving ? 0 : secondsWithoutFrames + 1
+        if secondsWithoutFrames >= 6 {
+            print("[Camera] No frames for \(secondsWithoutFrames)s at \(Date())")
+            restartCameras()
+        }
+    }
+
+    private func restartCameras() {
+        guard let session = multiCamSession else { return }
+        secondsWithoutFrames = 0
+        frameBufferLock.lock()
+        latestFrontFrame = nil
+        latestBackFrame = nil
+        frameBufferLock.unlock()
+
+        cameraQueue.async {
+            session.stopRunning()
+            session.startRunning()
+            print("[Camera] Restarted at \(Date()): running \(session.isRunning)")
+        }
     }
 
     private func startFaceDetectionTimer() {
@@ -620,6 +668,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             self.gimbalStandbyWatchdogTimer?.invalidate()
             self.gimbalStandbyWatchdogTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
                 self?.checkGimbalStandby()
+                self?.checkCameras()
             }
         }
     }
@@ -924,6 +973,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             } else {
                 latestBackFrame = imageBuffer
             }
+            hasNewFrame = true
             frameBufferLock.unlock()
         }
         
@@ -950,8 +1000,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     // Helper function to convert CVPixelBuffer to JPEG
     private func convertFrameToJPEG(_ pixelBuffer: CVPixelBuffer) -> Data? {
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer).oriented(.right)
-        let context = CIContext()
-        guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else {
+        guard let cgImage = imageContext.createCGImage(ciImage, from: ciImage.extent) else {
             return nil
         }
 
@@ -961,33 +1010,16 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     
     // Modified capture function to use cached frame
     func captureImage(from camera: String) async throws -> Data {
-        return try await withCheckedThrowingContinuation { continuation in
-            frameBufferLock.lock()
-            defer { frameBufferLock.unlock() }
-            
-            let frame: CVPixelBuffer?
-            if camera == "front" {
-                frame = latestFrontFrame
-            } else if camera == "back" {
-                frame = latestBackFrame
-            } else {
-                continuation.resume(throwing: CameraSessionError.invalidCamera)
-                return
-            }
-            
-            guard let pixelBuffer = frame else {
-                continuation.resume(throwing: CameraSessionError.outputUnavailable)
-                return
-            }
-            
-            if let jpegData = convertFrameToJPEG(pixelBuffer) {
-                continuation.resume(returning: jpegData)
-            } else {
-                continuation.resume(throwing: CameraSessionError.captureFailed)
-            }
+        guard camera == "front" || camera == "back" else { throw CameraSessionError.invalidCamera }
+        // Convert outside the frame lock, which the cameras and the main thread also use.
+        let frames = latestFrameSnapshot()
+        guard let frame = camera == "front" ? frames.front : frames.back else {
+            throw CameraSessionError.outputUnavailable
         }
+        guard let data = convertFrameToJPEG(frame) else { throw CameraSessionError.captureFailed }
+        return data
     }
-    
+
     // Add function to access latest frames for ML processing
     func getLatestFrame(camera: AVCaptureDevice.Position) -> CVPixelBuffer? {
         frameBufferLock.lock()
