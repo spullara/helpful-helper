@@ -56,6 +56,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var isDockCommandRunning = false
     private var dockPosition: Vector3D?
     private var motionStatesTask: Task<Void, Never>?
+    private var batteryStatesTask: Task<Void, Never>?
+    private var dockBattery: String?
     /// True after a requested turn, until someone asks the dock to follow people again.
     private(set) var isHoldingDockPosition = false
     private var lastLiveFaceDetectedAt: Date?
@@ -302,6 +304,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
 
                         subscribeToAccessoryEvents(accessory: accessory)
                         subscribeToMotionStates(accessory: accessory)
+                        subscribeToBatteryStates(accessory: accessory)
 
                         // Set framing mode to center when accessory connects
                         if !systemTracking {
@@ -323,9 +326,12 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                         accessoryEventsTask = nil
                         motionStatesTask?.cancel()
                         motionStatesTask = nil
+                        batteryStatesTask?.cancel()
+                        batteryStatesTask = nil
+                        print("Dock accessory disconnected at \(Date()); moving \(isDockCommandRunning), holding \(isHoldingDockPosition), battery \(dockBattery ?? "unknown")")
                         dockPosition = nil
+                        dockBattery = nil
                         await followPeople()
-                        print("Dock accessory disconnected")
 
                     @unknown default:
                         print("Unhandled dock accessory state: \(stateChange.state)")
@@ -449,11 +455,16 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 progress = try await start(accessory)
             }
             let deadline = Date().addingTimeInterval(15)
-            while !progress.isFinished && !progress.isCancelled && Date() < deadline {
+            while !progress.isFinished && !progress.isCancelled && Date() < deadline && currentDockAccessory != nil {
                 try await Task.sleep(for: .milliseconds(100))
             }
-            result = .success
-            print("[DockKit] \(name) finished")
+            if currentDockAccessory == nil {
+                result = .error("The dock disconnected during the movement")
+                print("[DockKit] \(name) interrupted: the dock disconnected")
+            } else {
+                result = .success
+                print("[DockKit] \(name) finished")
+            }
         } catch {
             updateDockKitError(error)
             print("[DockKit] \(name) failed: \(error)")
@@ -487,6 +498,22 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 }
             } catch {
                 print("[DockKit] Position updates are not available: \(error)")
+            }
+        }
+    }
+
+    private func subscribeToBatteryStates(accessory: DockAccessory) {
+        batteryStatesTask?.cancel()
+        batteryStatesTask = Task { @MainActor [weak self] in
+            do {
+                for await state in try accessory.batteryStates {
+                    let battery = "\(state.batteryLevel), low \(state.lowBattery), \(state.chargeState)"
+                    guard let self, battery != self.dockBattery else { continue }
+                    self.dockBattery = battery
+                    print("[DockKit] Battery at \(Date()): \(battery)")
+                }
+            } catch {
+                print("[DockKit] Battery updates are not available: \(error)")
             }
         }
     }
@@ -543,7 +570,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             firmwareVersion = stateChange.accessory?.firmwareVersion
             currentFramingMode = stateChange.accessory.map { framingModeDescription($0.framingMode) } ?? currentFramingMode
             if let accessory = stateChange.accessory {
-                print("Dock accessory connected: \(accessory.identifier)")
+                print("Dock accessory connected at \(Date()): \(accessory.identifier)")
             }
 
         case .undocked:
