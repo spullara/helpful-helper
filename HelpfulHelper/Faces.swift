@@ -9,7 +9,12 @@ class Faces {
         return config
     }()
 
-    let facesModel: MLModel = (try! adaface_ir50_int8(configuration: facesConfig).model)
+    private static let facesModel: MLModel = (try! adaface_ir50_int8(configuration: facesConfig).model)
+
+    /// Call this off the main thread. The first load after an install can take longer than iOS allows for startup.
+    static func loadModel() {
+        _ = facesModel
+    }
 
     func findFaces(image: UIImage) -> [(bbox: CGRect, embedding: [Float], aligned: CGImage)] {
         var faces: [(bbox: CGRect, embedding: [Float], aligned: CGImage)] = []
@@ -202,7 +207,7 @@ class Faces {
     func getFaceEmbedding(image: CGImage) -> [Float]? {
         guard let inputArray = preprocess(image: image),
               let inputFeatures = try? MLDictionaryFeatureProvider(dictionary: ["input": MLFeatureValue(multiArray: inputArray)]),
-              let prediction = try? facesModel.prediction(from: inputFeatures),
+              let prediction = try? Self.facesModel.prediction(from: inputFeatures),
               let firstName = prediction.featureNames.first,
               let outputVal = prediction.featureValue(for: firstName)?.multiArrayValue else {
             return nil

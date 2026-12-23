@@ -89,7 +89,9 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     @Published var lastDockKitError: String?
     @Published var sessionToggleRequestedAt: Date?
     
-    override init() {
+    static let shared = CameraSessionCoordinator()
+
+    private override init() {
         super.init()
         setupSession()
         monitorDockAccessories()
@@ -328,7 +330,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                         motionStatesTask = nil
                         batteryStatesTask?.cancel()
                         batteryStatesTask = nil
-                        print("Dock accessory disconnected at \(Date()); position \(String(describing: dockPosition)), moving \(isDockCommandRunning), holding \(isHoldingDockPosition), battery \(dockBattery ?? "unknown")")
+                        print("Dock accessory disconnected at \(Date()); position \(String(describing: dockPosition)), moving \(isDockCommandRunning), holding \(isHoldingDockPosition), battery \(dockBattery ?? "unknown"), phone heat \(ProcessInfo.processInfo.thermalState.rawValue) of 3")
                         dockPosition = nil
                         dockBattery = nil
                         await followPeople()

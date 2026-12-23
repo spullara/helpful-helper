@@ -6,16 +6,12 @@ import CoreFoundation
 import UIKit
 
 struct ContentView: View {
+    let knownFaces: KnownFaces
     @State private var selectedTab = 0
-    @State private var userEmbeddingIndex: EmbeddingIndex?
-
-    init() {
-        _userEmbeddingIndex = State(initialValue: EmbeddingIndex(name: "UserEmbeddings", dim: 512))
-    }
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            MainView()
+            MainView(knownFaces: knownFaces)
                 .tabItem {
                     Image(systemName: "house")
                     Text("Main")
@@ -45,12 +41,9 @@ struct MainView: View {
     @State private var embeddingTimer: Timer?
     @State private var averageFaceEmbedding: [Float]?
 
-    // Add a new property for the EmbeddingIndex
-    @State private var embeddingIndex = EmbeddingIndex(name: "FaceEmbeddings", dim: 512)
+    private let knownFaces: KnownFaces
+    @State private var hasAppeared = false
     @State private var embeddingMatchLog: [(String, Float, UIImage?)] = []
-
-    // Add a new property for the user embedding index
-    @State private var userEmbeddingIndex = EmbeddingIndex(name: "UserEmbeddings", dim: 512)
 
     // Add a new state variable for the probable user
     @State private var probableUser: String = "Unknown"
@@ -60,10 +53,10 @@ struct MainView: View {
     @State private var bestMatchName: String = "No face detected"
     @AppStorage("showFaceLandmarks") private var showFaceLandmarks: Bool = false
 
-    init() {
-        let cameraCoordinator = CameraSessionCoordinator()
-        _sessionCoordinator = StateObject(wrappedValue: cameraCoordinator)
-        _audioCoordinator = StateObject(wrappedValue: AudioStreamCoordinator(cameraCoordinator: cameraCoordinator))
+    init(knownFaces: KnownFaces) {
+        self.knownFaces = knownFaces
+        _sessionCoordinator = StateObject(wrappedValue: .shared)
+        _audioCoordinator = StateObject(wrappedValue: AudioStreamCoordinator(cameraCoordinator: .shared))
     }
 
     var body: some View {
@@ -225,7 +218,13 @@ struct MainView: View {
             toggleSession()
         }
         .onAppear {
-            loadFaceEmbeddings()
+            if hasAppeared {
+                // Settings can change people.
+                knownFaces.reloadUsers()
+            } else {
+                hasAppeared = true
+                sessionCoordinator.attachEmbeddingIndexes(face: knownFaces.faces, user: knownFaces.users)
+            }
 
             // Start the back camera face detection timer
             startBackCameraFaceDetection()
@@ -329,7 +328,7 @@ struct MainView: View {
                         print("Stored average face embedding with ID: \(embeddingId)")
 
                         // Add the new embedding to the EmbeddingIndex
-                        embeddingIndex.add(vector: averageEmbedding, localIdentifier: fileName)
+                        knownFaces.faces.add(vector: averageEmbedding, localIdentifier: fileName)
                         print("Added new embedding to the index")
                     }
 
@@ -358,40 +357,6 @@ struct MainView: View {
         faces.max { lhs, rhs in
             lhs.bbox.width * lhs.bbox.height < rhs.bbox.width * rhs.bbox.height
         }
-    }
-
-    private func loadFaceEmbeddings() {
-        // Initialize the EmbeddingIndexes
-        embeddingIndex = EmbeddingIndex(name: "FaceEmbeddings", dim: 512)
-        userEmbeddingIndex = EmbeddingIndex(name: "UserEmbeddings", dim: 512)
-
-        // Load existing embeddings from the database
-        let embeddings = DBHelper.shared.getAllFaceEmbeddings()
-        for (embedding, identifier) in embeddings {
-            embeddingIndex.add(vector: embedding, localIdentifier: identifier)
-        }
-
-        print("Loaded \(embeddings.count) face embeddings into the index")
-        updateUserEmbeddingIndex()
-        sessionCoordinator.attachEmbeddingIndexes(face: embeddingIndex, user: userEmbeddingIndex)
-    }
-
-    // Add a new function to update the user embedding index
-    private func updateUserEmbeddingIndex() {
-        // Clear the existing index
-        userEmbeddingIndex.clear()
-
-        // Get all users with their average embeddings
-        let usersWithEmbeddings = DBHelper.shared.getUsersWithAverageEmbeddings()
-
-        // Add each user's average embedding to the index
-        for (user, averageEmbedding) in usersWithEmbeddings {
-            userEmbeddingIndex.add(vector: averageEmbedding, localIdentifier: user.name)
-            let search = userEmbeddingIndex.search(vector: averageEmbedding, k: 1)
-            print("Found \(search.map(\.1)) for \(user.name)")
-        }
-        
-        print("Updated user embedding index with \(usersWithEmbeddings.count) users")
     }
 
     // Add a function to match a face to a user name
@@ -445,5 +410,5 @@ struct MainView: View {
 }
 
 #Preview {
-    ContentView()
+    StartupView()
 }
