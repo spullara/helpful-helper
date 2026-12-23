@@ -48,6 +48,9 @@ final class Runner {
     private var reply = ""
     private var calls: [String] = []
     private var details: [String] = []
+    private var timeline = ""
+    private var replyLengthAfterTools = 0
+    private var runningTools = 0
     private var errors: [String] = []
     private var started = false
     private var closedReason: String?
@@ -84,6 +87,8 @@ final class Runner {
             reply = ""
             calls = []
             details = []
+            timeline = ""
+            replyLengthAfterTools = 0
             if let context = step.context { try? await send(LiveSession.contextEvent(context)) }
             if let event = step.event { try? await send(event) }
             pendingAudio = audio
@@ -92,6 +97,7 @@ final class Runner {
             let matched = await wait(40, until: {
                 let text = self.reply.lowercased()
                 return (step.tool.map(self.calls.contains) ?? true)
+                    && (step.tool == nil || step.tool == LiveSession.stopListening || self.runningTools == 0 && self.reply.count > self.replyLengthAfterTools)
                     && (step.expected.isEmpty ? !text.isEmpty : step.expected.contains(where: text.contains))
             })
             _ = await wait(15, until: { Date().timeIntervalSince(self.lastActivity) > 3 })
@@ -100,7 +106,7 @@ final class Runner {
                 "## \(matched ? "PASS" : "FAIL")",
                 "- User: \(step.say.isEmpty ? "(silent for one minute)" : step.say)",
                 "- Tools: \(details.isEmpty ? "none" : details.joined(separator: ", "))",
-                "- Holly: \(reply.trimmingCharacters(in: .whitespacesAndNewlines))",
+                "- Holly: \(timeline.trimmingCharacters(in: .whitespacesAndNewlines))",
                 ""
             ]
         }
@@ -130,6 +136,7 @@ final class Runner {
             case .audio(let data): trackPacing(data)
             case .assistantTranscript(let delta):
                 reply += delta
+                timeline += delta
                 lastActivity = Date()
             case .functionCall(let call):
                 calls.append(call.name)
@@ -141,8 +148,18 @@ final class Runner {
                 }
                 if let zoom = arguments?["zoom"] as? Double, zoom > 1 { calls.append("\(call.name) zoomed") }
                 if call.arguments.contains("\"both\"") { calls.append("\(call.name) both") }
-                for event in LiveSession.functionOutputEvents(callId: call.callId, output: Self.output(for: call)) {
-                    try? await send(event)
+                timeline += " [\(call.name) starts] "
+                runningTools += 1
+                Task {
+                    // Real tools take time.
+                    try? await Task.sleep(for: .seconds(2))
+                    timeline += " [\(call.name) ends] "
+                    replyLengthAfterTools = reply.count
+                    runningTools -= 1
+                    lastActivity = Date()
+                    for event in LiveSession.functionOutputEvents(callId: call.callId, output: Self.output(for: call)) {
+                        try? await send(event)
+                    }
                 }
             case .closed(let reason): closedReason = reason
             case .error(let message): errors.append(message)

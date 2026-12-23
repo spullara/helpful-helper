@@ -155,6 +155,8 @@ enum LiveSession {
 
         Backchannel policy: Do not produce any backchannel interjections while someone is speaking.
 
+        Talking while you work: When you delegate, say at once in a few words what you are about to do, such as "Turning right." Do not wait silently. Keep talking with people while the backend works. When the backend finishes, always say the outcome aloud in one short sentence, also after movements and gestures. For example: "Done, I'm facing the window." Never leave a request without a spoken outcome.
+
         Interruption policy: Stop speaking immediately when the user interrupts. Listen, then respond to their latest request.
 
         Delegation policy:
@@ -200,6 +202,7 @@ enum LiveSession {
         - Use followPeople when the user wants the device to look at them or follow them again.
         - Use stopListening when the user says "Bye, Holly", or asks the assistant to stop listening or go to sleep. Do not use it when the user says goodbye to another person.
 
+        When the work is complete, always finish with a message that says what happened, also after movements and gestures. The assistant says it aloud.
         Return only the relevant facts in one or two short plain sentences that are easy to say aloud. No Markdown or links.
         Report an action as complete only after its tool confirms success.
         """

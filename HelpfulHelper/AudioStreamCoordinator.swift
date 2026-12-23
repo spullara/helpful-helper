@@ -311,7 +311,8 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             if let isLooking {
                 facts.append("The main person is \(isLooking ? "" : "not ")looking at you.")
             }
-            facts.append(await cameraCoordinator.dockDescription)
+            // Each silent update cancels a reply that Holly is about to give, so leave out angles that always change.
+            facts.append(await cameraCoordinator.isTrackingPeople ? "The dock follows people." : cameraCoordinator.dockDescription)
             await self?.sendPresence(facts.joined(separator: " "), on: socket)
         }
     }
