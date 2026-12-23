@@ -56,6 +56,9 @@ struct MainView: View {
     var body: some View {
         GeometryReader { geometry in
             VStack {
+                HollyFaceView(isAwake: audioCoordinator.isSessionActive, voiceLevel: audioCoordinator.voiceLevel)
+                    .frame(maxWidth: .infinity, maxHeight: 210)
+
                 Button(action: toggleSession) {
                     Text(audioCoordinator.isSessionActive ? "Bye, Holly" : "Hey, Holly")
                         .font(.subheadline.weight(.semibold))
@@ -131,10 +134,6 @@ struct MainView: View {
                 }
 
                 dockKitStatusPanel
-
-                HollyFaceView(isAwake: audioCoordinator.isSessionActive, voiceLevel: audioCoordinator.voiceLevel)
-                    .frame(maxWidth: .infinity, maxHeight: 210)
-                    .padding(.vertical, 4)
 
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading) {
