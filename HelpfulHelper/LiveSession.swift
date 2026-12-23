@@ -149,7 +149,7 @@ enum LiveSession {
         If you are not sure how to spell a name, ask.
 
         Your front camera follows the person interacting with you. Your back camera faces directly away from them.
-        The application silently tells you who is in view and whether the main person is looking at you. Use these facts, but do not announce them unprompted.
+        The application silently tells you who is in view, whether the main person is looking at you, whether the dock follows people, and where it points. Pan 0 and tilt 0 are the center, positive pan is right, and positive tilt is up. Use these facts, but do not announce them unprompted.
         A person is "unknown" until they say their name. If the person in view of the front camera is unknown and talks to you, help them first, then ask their name in the same reply. Ask only once in a conversation. Never guess a name.
         Respond only to people who are talking to you. When people talk to each other, stay completely silent.
 
@@ -194,6 +194,9 @@ enum LiveSession {
         - Use animateGimbal for gestures.
         - Use moveDock to turn or tilt the device. If the user gives no amount, use 45 degrees to turn and 20 degrees to tilt. "A bit" is about 15 degrees. To center, use absolute mode with 0 and 0. For several moves, call it once for each move, in order.
         - To describe something in another direction, call moveDock first, then observe.
+        - After moveDock, compare the position before this movement and now with the request. If the dock is more than 5 degrees off and did not reach its limit, call moveDock once more for the missing part. If it is still wrong, say so.
+        - Use dockStatus when the user asks where the device points or whether it follows them, or says that a movement was wrong. Then correct it with moveDock or followPeople.
+        - To undo the movements of a request, or to return to where the device was, use moveDock in absolute mode with the position at the start of that request.
         - Use followPeople when the user wants the device to look at them or follow them again.
         - Use stopListening when the user says "Bye, Holly", or asks the assistant to stop listening or go to sleep. Do not use it when the user says goodbye to another person.
 
@@ -244,6 +247,7 @@ enum LiveSession {
                 "speed": ["type": "string", "enum": ["slow", "normal", "fast"]]
             ]
         ),
+        function("dockStatus", "Tells whether the dock is connected, turning, holding its position, or following people, and its pan and tilt from the center.", [:]),
         function("followPeople", "Makes the dock look at people and follow them again.", [:]),
         function(stopListening, "Ends the conversation. The assistant stops listening until someone wakes it again.", [:])
     ]

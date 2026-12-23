@@ -22,6 +22,9 @@ struct LiveE2E {
         Step(say: "Holly, zoom in on the sign with the back camera and read it again.", tool: "observe zoomed", expected: ["42", "forty-two", "forty two"]),
         Step(say: "Holly, please nod yes.", tool: "animateGimbal", expected: []),
         Step(say: "Holly, what is all around you?", tool: "observe both", expected: ["42", "forty-two", "forty two"]),
+        Step(say: "Holly, are you following me right now?", tool: nil, expected: ["yes", "i am", "i'm", "i\u{2019}m", "following"],
+             context: "In view of the front camera: Jane. In view of the back camera: nobody. The dock follows a person. Position: pan 0, tilt 14 degrees."),
+        Step(say: "Holly, turn right ninety degrees.", tool: "moveDock corrected", expected: []),
         Step(say: "Holly, turn left ninety degrees, then tilt up a bit.", tool: "moveDock", expected: []),
         Step(say: "Holly, look back at me.", tool: "followPeople", expected: []),
         Step(say: "", tool: nil, expected: ["bye", "sleep", "night", "later", "quiet", "rest"], event: LiveSession.idleEvent),
@@ -132,6 +135,10 @@ final class Runner {
                 calls.append(call.name)
                 details.append("\(call.name) \(call.arguments)")
                 let arguments = try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8)) as? [String: Any]
+                if call.name == "moveDock", let pan = arguments?["panDegrees"] as? Double,
+                   pan == (arguments?["mode"] as? String == "relative" ? 60 : 90), calls.filter({ $0 == "moveDock" }).count > 1 {
+                    calls.append("moveDock corrected")
+                }
                 if let zoom = arguments?["zoom"] as? Double, zoom > 1 { calls.append("\(call.name) zoomed") }
                 if call.arguments.contains("\"both\"") { calls.append("\(call.name) both") }
                 for event in LiveSession.functionOutputEvents(callId: call.callId, output: Self.output(for: call)) {
@@ -180,6 +187,11 @@ final class Runner {
 
     private static func output(for call: LiveSession.FunctionCall) -> Any {
         if call.name == "rememberFace" { return "Saved. This person is Jane." }
+        if call.name == "moveDock", call.arguments.contains("\"panDegrees\":90") {
+            // The first turn stops early.
+            return "Error: The dock stopped 60 degrees before the requested position. Before this movement: The dock follows a person. Position: pan 0, tilt 14 degrees. At the start of this request: The dock follows a person. Position: pan 0, tilt 14 degrees. Now: The dock holds its position and does not follow people. Position: pan 30, tilt 14 degrees."
+        }
+        if call.name == "moveDock" { return "Movement completed." }
         guard call.name == "observe" else { return "Success." }
         return [
             ["type": "input_text", "text": "front camera. Faces: none detected."],

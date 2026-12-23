@@ -299,6 +299,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     // MARK: - Presence
 
     private func sendPresence(on socket: URLSessionWebSocketTask) {
+        Task { @MainActor [cameraCoordinator] in cameraCoordinator.noteDockAtRequest() }
         let isLooking = cameraCoordinator.isTrackingPeople ? cameraCoordinator.liveLookingConfidence >= 0.5 : nil
         Task.detached { [weak self, cameraCoordinator] in
             var facts: [String] = []
@@ -310,6 +311,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             if let isLooking {
                 facts.append("The main person is \(isLooking ? "" : "not ")looking at you.")
             }
+            facts.append(await cameraCoordinator.dockDescription)
             await self?.sendPresence(facts.joined(separator: " "), on: socket)
         }
     }

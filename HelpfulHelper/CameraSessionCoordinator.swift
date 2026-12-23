@@ -512,6 +512,32 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         return hasTrackedPerson ? .following : .looking
     }
 
+    /// The state of the dock when the person started to talk.
+    @MainActor private(set) var dockDescriptionAtRequest = "Unknown."
+
+    @MainActor
+    func noteDockAtRequest() {
+        dockDescriptionAtRequest = dockDescription
+    }
+
+    /// Tells Holly what the dock does and where it points. The signs match moveDock.
+    @MainActor
+    var dockDescription: String {
+        let activity: String
+        switch dockActivity {
+        case .disconnected: return "The dock is disconnected."
+        case .turning: activity = "is turning"
+        case .holding: activity = "holds its position and does not follow people"
+        case .following: activity = "follows a person"
+        case .looking: activity = "looks for a person to follow, but sees nobody"
+        case .notResponding: activity = "should follow people, but does not respond"
+        }
+        guard let dockPosition else { return "The dock \(activity). Its position is unknown." }
+        let pan = Int((-dockPosition.y * 180 / .pi).rounded())
+        let tilt = Int((-dockPosition.x * 180 / .pi).rounded())
+        return "The dock \(activity). Position: pan \(pan), tilt \(tilt) degrees."
+    }
+
     var isTrackingPeople: Bool {
         dockState == .docked && !isHoldingDockPosition && !isDockCommandRunning
     }

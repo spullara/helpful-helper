@@ -25,7 +25,9 @@ class ToolHandler {
                 return try await moveDock(arguments)
             case "followPeople":
                 await cameraCoordinator.followPeople()
-                return "The dock follows people again."
+                return await dockReport()
+            case "dockStatus":
+                return await dockReport()
             default:
                 throw ToolHandlerError.unknownFunction(call.name)
             }
@@ -86,12 +88,19 @@ class ToolHandler {
             throw ToolHandlerError.missingArgument("panDegrees or tiltDegrees")
         }
         let speeds = ["slow": 15.0, "normal": 30.0, "fast": 60.0]
-        return describe(await cameraCoordinator.moveDock(
+        let before = await cameraCoordinator.dockDescription
+        let result = describe(await cameraCoordinator.moveDock(
             panDegrees: pan,
             tiltDegrees: tilt,
             isRelative: try requiredString("mode", in: arguments) == "relative",
             degreesPerSecond: speeds[try requiredString("speed", in: arguments)] ?? 30
         ))
+        return "\(result) Before this movement: \(before) \(await dockReport())"
+    }
+
+    @MainActor
+    private func dockReport() -> String {
+        "At the start of this request: \(cameraCoordinator.dockDescriptionAtRequest) Now: \(cameraCoordinator.dockDescription)"
     }
 
     private func describe(_ result: DockCommandResult) -> String {
