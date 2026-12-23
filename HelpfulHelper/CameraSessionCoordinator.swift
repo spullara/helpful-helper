@@ -62,6 +62,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var isWaitingForPerson = true
     private var lastPersonSeenAt = Date.distantPast
     private var dockPosition: Vector3D?
+    private var loggedDockPosition: (position: Vector3D, time: Date)?
     private var motionStatesTask: Task<Void, Never>?
     private var batteryStatesTask: Task<Void, Never>?
     private var dockBattery: String?
@@ -195,7 +196,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
 
     /// Two cameras at full HD and 30 frames per second make the phone hot.
     private func reduceLoad(of camera: AVCaptureDevice) {
-        let framesPerSecond = 15.0
+        // The dock follows people with the front camera, and fewer frames can make it overshoot.
+        let framesPerSecond = camera.position == .front ? 30.0 : 15.0
         let formats = camera.formats.filter { format in
             let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
             return format.isMultiCamSupported && size.width == 1280 && size.height == 720
@@ -213,6 +215,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             camera.activeVideoMinFrameDuration = duration
             camera.activeVideoMaxFrameDuration = duration
             camera.unlockForConfiguration()
+            print("[Camera] \(camera.localizedName): \(Int(framesPerSecond)) frames per second")
         } catch {
             print("[Camera] Could not reduce the load of \(camera.localizedName): \(error)")
         }
@@ -465,6 +468,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                         batteryStatesTask = nil
                         print("Dock accessory disconnected at \(Date()); position \(String(describing: dockPosition)), moving \(isDockCommandRunning), holding \(isHoldingDockPosition), battery \(dockBattery ?? "unknown"), phone heat \(ProcessInfo.processInfo.thermalState.rawValue) of 3")
                         dockPosition = nil
+                        loggedDockPosition = nil
                         dockBattery = nil
                         await followPeople()
 
@@ -645,12 +649,27 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         print("[DockKit] Tracking on: \(isSystemTrackingEnabled)")
     }
 
+    /// Logs movement of more than one degree, at most twice each second.
+    @MainActor
+    private func logDockPosition(_ position: Vector3D) {
+        let now = Date()
+        if let last = loggedDockPosition {
+            let change = max(abs(position.x - last.position.x), abs(position.y - last.position.y)) * 180 / .pi
+            guard change > 1, now.timeIntervalSince(last.time) >= 0.5 else { return }
+        }
+        loggedDockPosition = (position, now)
+        let people = trackedSubjects.filter { if case .person = $0 { return true } else { return false } }.count
+        // The signs match moveDock: positive pan is right, and positive tilt is up.
+        print(String(format: "[Dock] %@: pan %.1f, tilt %.1f, following %@, people %d, other %d", "\(now)", -position.y * 180 / .pi, -position.x * 180 / .pi, isTrackingPeople ? "yes" : "no", people, trackedSubjects.count - people))
+    }
+
     private func subscribeToMotionStates(accessory: DockAccessory) {
         motionStatesTask?.cancel()
         motionStatesTask = Task { @MainActor [weak self] in
             do {
                 for await state in try accessory.motionStates {
                     self?.dockPosition = state.angularPositions
+                    self?.logDockPosition(state.angularPositions)
                 }
             } catch {
                 print("[DockKit] Position updates are not available: \(error)")
