@@ -22,6 +22,7 @@ struct SettingsView: View {
                     }
                 
                 List {
+                    NavigationLink("Memory") { MemoryView() }
                     NavigationLink("Transcription Log") { TranscriptView() }
 
                     Section(header: Text("Create New User")) {

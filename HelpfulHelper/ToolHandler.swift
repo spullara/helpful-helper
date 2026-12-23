@@ -2,9 +2,11 @@ import Foundation
 
 class ToolHandler {
     private let cameraCoordinator: CameraSessionCoordinator
+    private let memory: ConversationMemory
 
-    init(cameraCoordinator: CameraSessionCoordinator) {
+    init(cameraCoordinator: CameraSessionCoordinator, memory: ConversationMemory) {
         self.cameraCoordinator = cameraCoordinator
+        self.memory = memory
     }
 
     /// Always returns an output, because the backend cannot continue until every call has a result.
@@ -24,6 +26,17 @@ class ToolHandler {
                     from: try requiredString("currentName", in: arguments).trimmingCharacters(in: .whitespacesAndNewlines),
                     to: try requiredString("newName", in: arguments).trimmingCharacters(in: .whitespacesAndNewlines)
                 )
+            case "rememberFact":
+                let person = try requiredString("person", in: arguments)
+                return MemoryStore.shared.addFact(try requiredString("fact", in: arguments), about: person)
+                    ? "Saved."
+                    : "Not saved. Nobody is saved as \(person). The person must first say their name and be remembered."
+            case "recallMemory":
+                let person = try requiredString("person", in: arguments)
+                guard await isInView(person) else { return Self.notInView(person) }
+                return await MainActor.run { memory.report(about: person) }
+            case "forgetMemory":
+                return try await forgetMemory(arguments)
             case "animateGimbal":
                 return try await animateGimbal(arguments)
             case "moveDock":
@@ -87,6 +100,34 @@ class ToolHandler {
                 "detail": "auto"
             ]
         ]
+    }
+
+    private func forgetMemory(_ arguments: [String: Any]) async throws -> String {
+        let person = try requiredString("person", in: arguments)
+        guard await isInView(person) else { return Self.notInView(person) }
+        let numbers = Set((arguments["factNumbers"] as? [Int] ?? []).map(Int64.init))
+        let facts = MemoryStore.shared.facts(about: person).filter { numbers.contains($0.id) }
+        for fact in facts { MemoryStore.shared.deleteFact(fact.id) }
+        let forgetsConversations = arguments["conversations"] as? Bool ?? false
+        if forgetsConversations { await MainActor.run { memory.forgetConversations(with: person) } }
+        return "Deleted \(facts.count) facts\(forgetsConversations ? " and the earlier conversations" : "")."
+    }
+
+    /// Personal memory is only for the person, so the app checks this itself.
+    private func isInView(_ person: String) async -> Bool {
+        if await MainActor.run(body: { memory.didSeeRecently(person) }) { return true }
+        for _ in 0..<3 {
+            for camera in ["front", "back"] {
+                guard let image = try? await cameraCoordinator.captureImage(from: camera) else { continue }
+                if cameraCoordinator.identifyFaces(in: image).contains(where: { $0.name.caseInsensitiveCompare(person) == .orderedSame }) { return true }
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return false
+    }
+
+    private static func notInView(_ person: String) -> String {
+        "Refused. \(person) is not in view, and their memory is private."
     }
 
     private func animateGimbal(_ arguments: [String: Any]) async throws -> String {

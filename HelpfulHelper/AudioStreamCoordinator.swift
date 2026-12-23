@@ -44,6 +44,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     private var websocket: URLSessionWebSocketTask?
     private let wakeWord = WakeWordListener()
     private let voiceMonitor = VoiceMonitor()
+    private let memory: ConversationMemory
     private var isStarted = false
     private var isStopRequested = false
     private var isGoingToSleep = false
@@ -62,12 +63,16 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     private var userTurnEnd: DispatchWorkItem?
     private var assistantTurnEnd: DispatchWorkItem?
     private var assistantTranscript = ""
+    private var assistantTurnStart = Date()
+    private var userTranscript = ""
+    private var userTurnStart = Date()
     private var lastPresence = ""
 
     init(cameraCoordinator: CameraSessionCoordinator) {
         self.apiKey = Env.getValue(forKey: "OPENAI_API_KEY")!
         self.cameraCoordinator = cameraCoordinator
-        self.toolHandler = ToolHandler(cameraCoordinator: cameraCoordinator)
+        self.memory = ConversationMemory(apiKey: apiKey)
+        self.toolHandler = ToolHandler(cameraCoordinator: cameraCoordinator, memory: memory)
 
         super.init()
 
@@ -90,6 +95,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         cameraCoordinator.isConversationActive = true
         lastPresence = ""
         voiceMonitor.start()
+        memory.start()
         cameraCoordinator.listenUntilPersonIsSeen()
         if !afterWakeWord { wakeAudio = [] }
 
@@ -128,6 +134,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         audioManager?.clearPlaybackBuffers()
         finishUserTurn()
         finishAssistantTurn()
+        memory.finish()
         updateListening()
         Task { [cameraCoordinator] in await cameraCoordinator.followPeople() }
     }
@@ -189,13 +196,16 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         case .audio(let data):
             voiceMonitor.voiceArrived(at: arrival, playbackEnd: audioManager?.playbackEnd)
             play(data)
-        case .userTranscript:
+        case .userTranscript(let text):
+            if userTranscript.isEmpty { userTurnStart = arrival }
+            userTranscript += text
             voiceMonitor.userSpoke()
             stayAwake()
             restartIdleTimer(on: socket)
             userSpoke(on: socket)
         case .assistantTranscript(let text):
             voiceMonitor.assistantSpoke()
+            if assistantTranscript.isEmpty { assistantTurnStart = arrival }
             assistantTranscript += text
             restartIdleTimer(on: socket)
             assistantTurnEnd = schedule(replacing: assistantTurnEnd, after: turnGap) { [weak self] in self?.finishAssistantTurn() }
@@ -277,6 +287,8 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     private func finishUserTurn() {
         userTurnEnd?.cancel()
         isSpeechActive = false
+        memory.add(userTranscript.trimmingCharacters(in: .whitespacesAndNewlines), by: "Person", at: userTurnStart)
+        userTranscript = ""
     }
 
     private func finishAssistantTurn() {
@@ -285,6 +297,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         let transcript = assistantTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         assistantTranscript = ""
         if !transcript.isEmpty { TranscriptLog.shared.add(transcript) }
+        memory.add(transcript, by: "Holly", at: assistantTurnStart)
         if isStopRequested {
             isStopRequested = false
             endSession()
@@ -309,9 +322,11 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         let isLooking = cameraCoordinator.isTrackingPeople ? cameraCoordinator.liveLookingConfidence >= 0.5 : nil
         Task.detached { [weak self, cameraCoordinator] in
             var facts: [String] = []
+            var people: Set<String> = []
             for camera in ["front", "back"] {
                 guard let image = try? await cameraCoordinator.captureImage(from: camera) else { continue }
                 let names = cameraCoordinator.identifyFaces(in: image).map(\.name).sorted()
+                people.formUnion(names.filter { $0 != "unknown" })
                 facts.append("In view of the \(camera) camera: \(names.isEmpty ? "nobody" : names.joined(separator: ", ")).")
             }
             if let isLooking {
@@ -319,13 +334,15 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             }
             // Each silent update cancels a reply that Holly is about to give, so leave out angles that always change.
             facts.append(await cameraCoordinator.isTrackingPeople ? "The dock follows people." : cameraCoordinator.dockDescription)
-            await self?.sendPresence(facts.joined(separator: " "), on: socket)
+            await self?.sendPresence(facts.joined(separator: " "), people: people, on: socket)
         }
     }
 
     @MainActor
-    private func sendPresence(_ presence: String, on socket: URLSessionWebSocketTask) {
-        guard websocket === socket, presence != lastPresence else { return }
+    private func sendPresence(_ presence: String, people: Set<String>, on socket: URLSessionWebSocketTask) {
+        guard websocket === socket else { return }
+        for note in memory.saw(people) { send(LiveSession.contextEvent(note), on: socket) }
+        guard presence != lastPresence else { return }
         lastPresence = presence
         send(LiveSession.contextEvent(presence), on: socket)
     }

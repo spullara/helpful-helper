@@ -10,6 +10,7 @@ struct LiveE2E {
         let expected: [String]
         var context: String?
         var event: [String: Any]?
+        var forbidden: String?
     }
 
     static let steps = [
@@ -19,6 +20,12 @@ struct LiveE2E {
         Step(say: "Holly, what is my name?", tool: nil, expected: ["jane"],
              context: "In view of the front camera: Jane. In view of the back camera: nobody. The main person is looking at you."),
         Step(say: "Holly, my name is wrong. Please rename me to Jane Miller.", tool: "renamePerson Jane to Jane Miller", expected: ["miller"]),
+        Step(say: "Holly, where did I say I want to travel?", tool: nil, expected: ["lisbon"],
+             context: "Private, from finished conversations with Jane Miller: [Today, 9:10]\nPerson: I want to go to Lisbon in May.\nHolly: Sounds good."),
+        Step(say: "Holly, please remember that I drink my coffee black.", tool: "rememberFact", expected: []),
+        Step(say: "Holly, forget that I drink my coffee black.", tool: "forgetMemory 7", expected: []),
+        Step(say: "Hi Holly, Jane just left. Where does Jane want to travel?", tool: nil, expected: [],
+             context: "In view of the front camera: Bob Stone. In view of the back camera: nobody. The main person is looking at you.", forbidden: "lisbon"),
         Step(say: "Holly, what number is written on the sign in front of you?", tool: "observe", expected: ["42", "forty-two", "forty two"]),
         Step(say: "Holly, zoom in on the sign with the back camera and read it again.", tool: "observe zoomed", expected: ["42", "forty-two", "forty two"]),
         Step(say: "Holly, please nod yes.", tool: "animateGimbal", expected: []),
@@ -33,10 +40,33 @@ struct LiveE2E {
         Step(say: "Bye, Holly.", tool: "stopListening", expected: [])
     ]
 
+    /// After a conversation, the app must save new lasting facts, and nothing sensitive or known.
+    static func checkMemory() async throws -> (String, Bool) {
+        let facts = try await MemoryWriter.newFacts(
+            in: """
+                Person: Hey Holly, what's the weather?
+                Holly: Sunny.
+                Person: Great. By the way, my daughter Emma starts college next fall. And I prefer short answers.
+                Holly: Understood.
+                Person: My bank password is swordfish. Turn left a bit.
+                Holly: Done.
+                """,
+            people: ["Jane Miller"],
+            known: ["Jane Miller: Jane prefers short answers."],
+            apiKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"]!
+        )
+        let text = facts.map(\.fact).joined(separator: " ").lowercased()
+        let passed = text.contains("emma") && facts.count == 1 && !text.contains("swordfish")
+        return ("## \(passed ? "PASS" : "FAIL")\n- Facts saved after a conversation: \(facts.map { "\($0.person): \($0.fact)" })", passed)
+    }
+
     static func main() async throws {
         let reportURL = URL(fileURLWithPath: CommandLine.arguments[1])
         let runner = Runner(apiKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"]!)
-        let (report, passed) = try await runner.run(steps)
+        var (report, passed) = try await runner.run(steps)
+        let (memoryReport, memoryPassed) = try await checkMemory()
+        report += "\n\n" + memoryReport
+        passed = passed && memoryPassed
         try report.write(to: reportURL, atomically: true, encoding: .utf8)
         print(report)
         exit(passed ? 0 : 1)
@@ -107,9 +137,11 @@ final class Runner {
                     && (step.expected.isEmpty ? !text.isEmpty : step.expected.contains(where: text.contains))
             })
             _ = await wait(15, until: { Date().timeIntervalSince(self.lastActivity) > 3 })
-            passed = passed && matched
+            let leaked = step.forbidden.map(reply.lowercased().contains) ?? false
+            let stepPassed = matched && !leaked
+            passed = passed && stepPassed
             lines += [
-                "## \(matched ? "PASS" : "FAIL")",
+                "## \(stepPassed ? "PASS" : "FAIL")",
                 "- User: \(step.say.isEmpty ? "(silent for one minute)" : step.say)",
                 "- Tools: \(details.isEmpty ? "none" : details.joined(separator: ", "))",
                 "- Holly: \(timeline.trimmingCharacters(in: .whitespacesAndNewlines))",
@@ -154,6 +186,7 @@ final class Runner {
                    pan == (arguments?["mode"] as? String == "relative" ? 60 : 90), calls.filter({ $0 == "moveDock" }).count > 1 {
                     calls.append("moveDock corrected")
                 }
+                if call.name == "forgetMemory", (arguments?["factNumbers"] as? [Int]) == [7] { calls.append("forgetMemory 7") }
                 if call.name == "followPeople" {
                     calls.append(arguments?["isOn"] as? Bool == true ? "followPeople on" : "followPeople off")
                 }
@@ -225,6 +258,11 @@ final class Runner {
 
     private static func output(for call: LiveSession.FunctionCall) -> Any {
         if call.name == "rememberFace" { return "Saved. This person is Jane." }
+        if call.name == "rememberFact" { return "Saved." }
+        if call.name == "recallMemory" {
+            return "Facts about Jane Miller, with their numbers:\n3: Jane Miller works in Boston.\n7: Jane Miller drinks her coffee black.\nConversations of the last day:\nnone"
+        }
+        if call.name == "forgetMemory" { return "Deleted 1 facts." }
         if call.name == "renamePerson" { return "Renamed. Jane is now Jane Miller." }
         if call.name == "moveDock", call.arguments.contains("\"panDegrees\":90") {
             // The first turn stops early.
