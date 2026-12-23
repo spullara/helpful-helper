@@ -44,6 +44,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     private let apiKey: String
     private var websocket: URLSessionWebSocketTask?
     private let wakeWord = WakeWordListener()
+    private let voiceMonitor = VoiceMonitor()
     private var isStarted = false
     private var isStopRequested = false
     private var isInForeground = true
@@ -68,7 +69,8 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         super.init()
 
         self.audioManager = AudioManager { [weak self] samples in
-            DispatchQueue.main.async { self?.processAudioSamples(samples) }
+            let arrival = Date()
+            DispatchQueue.main.async { self?.processAudioSamples(samples, arrival: arrival) }
         }
         wakeWord.onWake = { [weak self] in self?.startSession(afterWakeWord: true) }
         observeListeningConditions()
@@ -82,6 +84,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         isStarted = false
         isStopRequested = false
         lastPresence = ""
+        voiceMonitor.start()
         if !afterWakeWord { wakeAudio = [] }
 
         var request = URLRequest(url: LiveSession.url)
@@ -135,6 +138,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
 
     private func receiveMessages(from socket: URLSessionWebSocketTask) {
         socket.receive { [weak self] result in
+            let arrival = Date()
             DispatchQueue.main.async {
                 guard let self else {
                     socket.cancel(with: .goingAway, reason: nil)
@@ -143,7 +147,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
                 switch result {
                 case .success(let message):
                     if case .string(let text) = message, let event = LiveSession.parse(text) {
-                        self.handle(event, from: socket)
+                        self.handle(event, from: socket, arrival: arrival)
                     }
                     if socket.closeCode == .invalid {
                         self.receiveMessages(from: socket)
@@ -158,7 +162,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         }
     }
 
-    private func handle(_ event: LiveSession.Event, from socket: URLSessionWebSocketTask) {
+    private func handle(_ event: LiveSession.Event, from socket: URLSessionWebSocketTask, arrival: Date) {
         if case .closed(let reason) = event {
             print("Live session closed: \(reason)")
             releaseSession(socket)
@@ -173,8 +177,10 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             sendWakeAudio(on: socket)
             sendPresence(on: socket)
         case .audio(let data):
+            voiceMonitor.voiceArrived(at: arrival, samples: data.count / 2)
             play(data)
         case .userTranscript:
+            voiceMonitor.userSpoke()
             userSpoke(on: socket)
         case .assistantTranscript(let text):
             assistantTranscript += text
@@ -276,7 +282,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
 
     // MARK: - Audio
 
-    private func processAudioSamples(_ samples: [Int16]) {
+    private func processAudioSamples(_ samples: [Int16], arrival: Date) {
         guard let websocket else {
             keepWakeAudio(samples, seconds: 2)
             wakeWord.append(samples)
@@ -292,6 +298,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             if case .person = subject { return true }
             return false
         }
+        voiceMonitor.microphoneArrived(at: arrival, samples: samples, isMuted: !isAudible)
         send(LiveSession.audioEvent(pcmData(isAudible ? samples[...] : Array(repeating: 0, count: samples.count)[...])), on: websocket)
     }
 
