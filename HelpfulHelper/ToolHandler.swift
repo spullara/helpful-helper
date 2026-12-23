@@ -60,19 +60,24 @@ class ToolHandler {
     }
 
     private func look(through camera: String, zoom: Double, center: CGPoint) async throws -> [[String: Any]] {
-        let imageData = try await cameraCoordinator.capturePhoto(from: camera, zoom: zoom, center: center)
+        let (imageData, part) = try await cameraCoordinator.capturePhoto(from: camera, zoom: zoom, center: center)
         let faces = cameraCoordinator.identifyFaces(in: imageData).map { face in
             let box = face.bbox
             return String(format: "%@ (match %.2f) at x=%.2f, y=%.2f, w=%.2f, h=%.2f",
                           face.name, face.score, box.minX, 1 - box.maxY, box.width, box.height)
         }
 
+        let enlarged = String(
+            format: " This image shows only x %.2f to %.2f and y %.2f to %.2f of the whole view. To zoom again, convert the new center to the whole view.",
+            part.minX, part.maxX, part.minY, part.maxY
+        )
+
         return [
             [
                 "type": "input_text",
                 "text": """
                 \(camera) camera. Faces: \(faces.isEmpty ? "none detected" : faces.joined(separator: "; ")).
-                Positions are normalized 0-1 from the top left of this image\(zoom > 1 ? ", which shows only the enlarged part" : "").
+                Positions are normalized 0-1 from the top left of this image.\(zoom > 1 ? enlarged : "")
                 """
             ],
             [

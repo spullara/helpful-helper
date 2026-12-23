@@ -191,7 +191,7 @@ enum LiveSession {
         Transcripts can contain mistakes, unfinished phrases, and later corrections. Use the latest context. If a needed detail is unclear, ask for it.
 
         - Use observe for any question about the surroundings. The front camera faces the user and the back camera faces away from the user. Use both when the user asks what is around, or does not say where to look. Trust the names that observe returns for recognized faces, and never guess the name of an unknown face.
-        - To zoom in, or when text or a detail is too small to read, call observe again with zoom, centered on that detail. Look at the whole view first to find it.
+        - To zoom in, or when text or a detail is too small to read, call observe again with zoom, centered on that detail. Always look at the whole view first to find it, and again after the dock moved. The center is always a position in the whole view, not in an enlarged image. If the detail is not in the enlarged image, look at the whole view again and correct the center.
         - Use web_search for current information.
         - Use rememberFace when the person in front of the device says their own name. It captures the face itself, so do not call observe first. If it returns "Not saved", say what the person must do.
         - Use renamePerson to correct or change the name of a saved person. For the person in view, use the name that the application gave you as the current name. Do not use rememberFace for this. If the new name is not clear, ask how to spell it.

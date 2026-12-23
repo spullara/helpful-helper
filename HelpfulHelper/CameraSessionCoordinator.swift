@@ -623,7 +623,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         }
 
         // Check the real position and correct it. The dock can stop early and still report success.
-        // Its position has steps of about 1.2 degrees, so a smaller error is not possible.
+        // Its position has steps of about 1.2 degrees, so a correction cannot remove a smaller error.
         dockTarget = target
         var corrections = 0
         var lastMissing = Double.infinity
@@ -632,7 +632,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             let yaw = target.y - position.y
             let missing = max(abs(pitch), abs(yaw))
             print("[DockKit] Turn is \(String(format: "%.1f", missing * 180 / .pi)) degrees off after \(corrections) corrections")
-            guard missing > 1 * .pi / 180 else { break }
+            guard missing > 1.5 * .pi / 180 else { break }
             guard corrections < 4, missing < lastMissing else {
                 if missing > 3 * .pi / 180 {
                     result = .error("The dock stopped \(Int(missing * 180 / .pi)) degrees before the requested position. Call moveDock once more for the missing part")
@@ -1243,7 +1243,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
 
     /// Takes a full-resolution photo and enlarges the part around the center point.
     /// The center is normalized from the top left. Uses the video frame if the photo fails.
-    func capturePhoto(from camera: String, zoom: Double, center: CGPoint) async throws -> Data {
+    /// `part` is the visible part of the whole view, also from the top left.
+    func capturePhoto(from camera: String, zoom: Double, center: CGPoint) async throws -> (data: Data, part: CGRect) {
         guard camera == "front" || camera == "back" else { throw CameraSessionError.invalidCamera }
         var image: CIImage
         do {
@@ -1265,6 +1266,12 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         let x = min(max(full.minX + full.width * center.x - size.width / 2, full.minX), full.maxX - size.width)
         let y = min(max(full.minY + full.height * (1 - center.y) - size.height / 2, full.minY), full.maxY - size.height)
         image = image.cropped(to: CGRect(origin: CGPoint(x: x, y: y), size: size).integral.intersection(full))
+        let part = CGRect(
+            x: (image.extent.minX - full.minX) / full.width,
+            y: (full.maxY - image.extent.maxY) / full.height,
+            width: image.extent.width / full.width,
+            height: image.extent.height / full.height
+        )
 
         // A larger image only makes the upload slower.
         let shrink = min(1, 2048 / max(image.extent.width, image.extent.height))
@@ -1273,8 +1280,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         let photo = UIImage(cgImage: result)
         guard let data = photo.jpegData(compressionQuality: 0.8) else { throw CameraSessionError.captureFailed }
         await show(Look(camera: camera, image: photo, zoom: scale))
-        print("[Camera] Look \(camera): photo \(Int(full.width))x\(Int(full.height)), zoom \(scale), sent \(result.width)x\(result.height), \(data.count / 1024) KB")
-        return data
+        print("[Camera] Look \(camera): photo \(Int(full.width))x\(Int(full.height)), zoom \(scale) at x \(center.x) y \(center.y), sent \(result.width)x\(result.height), \(data.count / 1024) KB")
+        return (data, part)
     }
 }
 
