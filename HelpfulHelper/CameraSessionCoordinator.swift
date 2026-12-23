@@ -39,6 +39,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var multiCamSession: AVCaptureMultiCamSession?
     private let cameraQueue = DispatchQueue(label: "cameraQueue", qos: .userInitiated)
     private let imageContext = CIContext()
+    private var photoOutputs: [AVCaptureDevice.Position: AVCapturePhotoOutput] = [:]
     private var hasNewFrame = false
     private var secondsWithoutFrames = 0
     private var frontPreviewLayer: AVCaptureVideoPreviewLayer?
@@ -154,6 +155,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         let costs = (session.hardwareCost, session.systemPressureCost)
         for input in session.inputs.compactMap({ $0 as? AVCaptureDeviceInput }) {
             reduceLoad(of: input.device)
+            addPhotoOutput(for: input, to: session)
         }
         session.commitConfiguration()
         print("[Camera] Hardware cost \(costs.0) to \(session.hardwareCost), system pressure cost \(costs.1) to \(session.systemPressureCost)")
@@ -182,7 +184,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             return format.isMultiCamSupported && size.width == 1280 && size.height == 720
                 && format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= framesPerSecond && framesPerSecond <= $0.maxFrameRate }
         }
-        guard let format = formats.first(where: \.isVideoBinned) ?? formats.first else {
+        // Prefer the format that takes the sharpest photos.
+        guard let format = formats.max(by: { Self.largestPhoto(of: $0).width < Self.largestPhoto(of: $1).width }) else {
             print("[Camera] No smaller format for \(camera.localizedName)")
             return
         }
@@ -198,6 +201,30 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         }
     }
 
+    private static func largestPhoto(of format: AVCaptureDevice.Format) -> CMVideoDimensions {
+        format.supportedMaxPhotoDimensions.max { $0.width < $1.width } ?? CMVideoDimensions(width: 0, height: 0)
+    }
+
+    private func addPhotoOutput(for input: AVCaptureDeviceInput, to session: AVCaptureMultiCamSession) {
+        let output = AVCapturePhotoOutput()
+        guard session.canAddOutput(output), let port = input.ports.first(where: { $0.mediaType == .video }) else {
+            print("[Camera] No photos from \(input.device.localizedName)")
+            return
+        }
+        session.addOutputWithNoConnections(output)
+        let connection = AVCaptureConnection(inputPorts: [port], output: output)
+        guard session.canAddConnection(connection) else {
+            session.removeOutput(output)
+            print("[Camera] No photos from \(input.device.localizedName)")
+            return
+        }
+        session.addConnection(connection)
+        let size = Self.largestPhoto(of: input.device.activeFormat)
+        if size.width > 0 { output.maxPhotoDimensions = size }
+        photoOutputs[input.device.position] = output
+        print("[Camera] \(input.device.localizedName): photos up to \(size.width)x\(size.height)")
+    }
+
     @objc private func cameraFailed(_ notification: Notification) {
         print("[Camera] Failed at \(Date()): \(String(describing: notification.userInfo?[AVCaptureSessionErrorKey]))")
         DispatchQueue.main.async { [weak self] in self?.restartCameras() }
@@ -207,6 +234,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private func checkCameras() {
         guard let multiCamSession, !multiCamSession.isInterrupted else {
             secondsWithoutFrames = 0
+            dropFrames()
             return
         }
         frameBufferLock.lock()
@@ -221,13 +249,17 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         }
     }
 
-    private func restartCameras() {
-        guard let session = multiCamSession else { return }
-        secondsWithoutFrames = 0
+    private func dropFrames() {
         frameBufferLock.lock()
         latestFrontFrame = nil
         latestBackFrame = nil
         frameBufferLock.unlock()
+    }
+
+    private func restartCameras() {
+        guard let session = multiCamSession else { return }
+        secondsWithoutFrames = 0
+        dropFrames()
 
         cameraQueue.async {
             session.stopRunning()
@@ -999,11 +1031,6 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         return multiCamSession
     }
 
-    private var captureCompletion: ((Result<Data, CameraSessionError>) -> Void)?
-    private var captureTimer: Timer?
-    private var isCapturing = false
-    private var capturingCamera: AVCaptureDevice.Position?
-    
     // MARK: - AVCaptureVideoDataOutputSampleBufferDelegate
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         // Store latest frame based on camera position
@@ -1018,24 +1045,6 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             frameBufferLock.unlock()
         }
         
-        // Only process capture request if we're explicitly capturing
-        guard isCapturing, 
-              let captureCompletion = self.captureCompletion,
-              let capturingCamera = self.capturingCamera,
-              connection.inputPorts.first?.sourceDevicePosition == capturingCamera else { return }
-        
-        print("Converting frame to JPEG for camera: \(connection.inputPorts.first?.sourceDevicePosition == .front ? "front" : "back")")
-        
-        if let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
-            let jpegData = convertFrameToJPEG(imageBuffer)
-            if let data = jpegData {
-                captureCompletion(.success(data))
-            } else {
-                captureCompletion(.failure(.captureFailed))
-            }
-        } else {
-            captureCompletion(.failure(.captureFailed))
-        }
     }
     
     // Helper function to convert CVPixelBuffer to JPEG
@@ -1061,11 +1070,38 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         return data
     }
 
-    // Add function to access latest frames for ML processing
-    func getLatestFrame(camera: AVCaptureDevice.Position) -> CVPixelBuffer? {
-        frameBufferLock.lock()
-        defer { frameBufferLock.unlock() }
-        return camera == .front ? latestFrontFrame : latestBackFrame
+    /// Takes a full-resolution photo and enlarges the part around the center point.
+    /// The center is normalized from the top left. Uses the video frame if the photo fails.
+    func capturePhoto(from camera: String, zoom: Double, center: CGPoint) async throws -> Data {
+        guard camera == "front" || camera == "back" else { throw CameraSessionError.invalidCamera }
+        var image: CIImage
+        do {
+            guard let output = photoOutputs[camera == "front" ? .front : .back] else { throw CameraSessionError.outputUnavailable }
+            image = CIImage(cgImage: try await withCheckedThrowingContinuation { continuation in
+                cameraQueue.async { PhotoCapture.start(with: output, continuation: continuation) }
+            })
+        } catch {
+            print("[Camera] Photo failed, using the video frame: \(error)")
+            let frames = latestFrameSnapshot()
+            guard let frame = camera == "front" ? frames.front : frames.back else { throw CameraSessionError.outputUnavailable }
+            image = CIImage(cvPixelBuffer: frame)
+        }
+        image = image.oriented(.right)
+        let full = image.extent
+
+        let scale = min(max(zoom, 1), 8)
+        let size = CGSize(width: full.width / scale, height: full.height / scale)
+        let x = min(max(full.minX + full.width * center.x - size.width / 2, full.minX), full.maxX - size.width)
+        let y = min(max(full.minY + full.height * (1 - center.y) - size.height / 2, full.minY), full.maxY - size.height)
+        image = image.cropped(to: CGRect(origin: CGPoint(x: x, y: y), size: size).integral.intersection(full))
+
+        // A larger image only makes the upload slower.
+        let shrink = min(1, 2048 / max(image.extent.width, image.extent.height))
+        image = image.transformed(by: CGAffineTransform(scaleX: shrink, y: shrink))
+        guard let result = imageContext.createCGImage(image, from: image.extent),
+              let data = UIImage(cgImage: result).jpegData(compressionQuality: 0.8) else { throw CameraSessionError.captureFailed }
+        print("[Camera] Look \(camera): photo \(Int(full.width))x\(Int(full.height)), zoom \(scale), sent \(result.width)x\(result.height), \(data.count / 1024) KB")
+        return data
     }
 }
 
@@ -1073,5 +1109,4 @@ enum CameraSessionError: Error {
     case invalidCamera
     case outputUnavailable
     case captureFailed
-    case captureTimeout
 }

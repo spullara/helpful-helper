@@ -159,7 +159,7 @@ enum LiveSession {
 
         Delegation policy:
         Backend tools:
-        - Cameras: look through the front camera, the back camera, or both, and describe or read what is there.
+        - Cameras: look through the front camera, the back camera, or both, zoom in on a detail, and describe or read what is there.
         - Web search: find current information.
         - Faces: remember the face and the name of the person in front of you, after they say their own name.
         - Movement: turn the dock left or right, tilt it up or down, or center it, by any amount and at any speed. The dock holds its position until you make it follow people again.
@@ -188,6 +188,7 @@ enum LiveSession {
         Transcripts can contain mistakes, unfinished phrases, and later corrections. Use the latest context. If a needed detail is unclear, ask for it.
 
         - Use observe for any question about the surroundings. The front camera faces the user and the back camera faces away from the user. Use both when the user asks what is around, or does not say where to look. Trust the names that observe returns for recognized faces, and never guess the name of an unknown face.
+        - To zoom in, or when text or a detail is too small to read, call observe again with zoom, centered on that detail. Look at the whole view first to find it.
         - Use web_search for current information.
         - Use rememberFace when the person in front of the device says their own name. It captures the face itself, so do not call observe first. If it returns "Not saved", say what the person must do.
         - Use animateGimbal for gestures.
@@ -204,12 +205,17 @@ enum LiveSession {
         ["type": "web_search"],
         function(
             "observe",
-            "Captures current camera images, with the names and positions of recognized faces.",
-            ["camera": [
-                "type": "string",
-                "enum": ["front", "back", "both"],
-                "description": "front faces the user; back faces away from the user; both captures one image from each."
-            ]]
+            "Takes sharp photos now, with the names and positions of recognized faces.",
+            [
+                "camera": [
+                    "type": "string",
+                    "enum": ["front", "back", "both"],
+                    "description": "front faces the user; back faces away from the user; both captures one image from each, without zoom."
+                ],
+                "zoom": ["type": "number", "description": "1 shows the whole view. 2 to 8 enlarges a part of it."],
+                "centerX": ["type": "number", "description": "The center of the enlarged part, from 0 (left) to 1 (right) of the whole view. Use 0.5 without zoom."],
+                "centerY": ["type": "number", "description": "The center of the enlarged part, from 0 (top) to 1 (bottom) of the whole view. Use 0.5 without zoom."]
+            ]
         ),
         function(
             "rememberFace",

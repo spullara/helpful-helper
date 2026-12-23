@@ -37,12 +37,14 @@ class ToolHandler {
 
     private func observe(_ arguments: [String: Any]) async throws -> Any {
         let camera = try requiredString("camera", in: arguments)
-        guard camera == "both" else { return try await look(through: camera) }
+        let zoom = arguments["zoom"] as? Double ?? 1
+        let center = CGPoint(x: arguments["centerX"] as? Double ?? 0.5, y: arguments["centerY"] as? Double ?? 0.5)
+        guard camera == "both" else { return try await look(through: camera, zoom: zoom, center: center) }
 
         var content: [[String: Any]] = []
         for camera in ["front", "back"] {
             do {
-                content += try await look(through: camera)
+                content += try await look(through: camera, zoom: 1, center: center)
             } catch {
                 content.append(["type": "input_text", "text": "\(camera) camera. Error: no image is available."])
             }
@@ -50,8 +52,8 @@ class ToolHandler {
         return content
     }
 
-    private func look(through camera: String) async throws -> [[String: Any]] {
-        let imageData = try await cameraCoordinator.captureImage(from: camera)
+    private func look(through camera: String, zoom: Double, center: CGPoint) async throws -> [[String: Any]] {
+        let imageData = try await cameraCoordinator.capturePhoto(from: camera, zoom: zoom, center: center)
         let faces = cameraCoordinator.identifyFaces(in: imageData).map { face in
             let box = face.bbox
             return String(format: "%@ (match %.2f) at x=%.2f, y=%.2f, w=%.2f, h=%.2f",
@@ -63,7 +65,7 @@ class ToolHandler {
                 "type": "input_text",
                 "text": """
                 \(camera) camera. Faces: \(faces.isEmpty ? "none detected" : faces.joined(separator: "; ")).
-                Positions are normalized 0-1 from the top left.
+                Positions are normalized 0-1 from the top left of this image\(zoom > 1 ? ", which shows only the enlarged part" : "").
                 """
             ],
             [

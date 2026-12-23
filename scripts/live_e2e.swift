@@ -19,6 +19,7 @@ struct LiveE2E {
         Step(say: "Holly, what is my name?", tool: nil, expected: ["jane"],
              context: "In view of the front camera: Jane. In view of the back camera: nobody. The main person is looking at you."),
         Step(say: "Holly, what number is written on the sign in front of you?", tool: "observe", expected: ["42", "forty-two", "forty two"]),
+        Step(say: "Holly, zoom in on the sign with the back camera and read it again.", tool: "observe zoomed", expected: ["42", "forty-two", "forty two"]),
         Step(say: "Holly, please nod yes.", tool: "animateGimbal", expected: []),
         Step(say: "Holly, what is all around you?", tool: "observe both", expected: ["42", "forty-two", "forty two"]),
         Step(say: "Holly, turn left ninety degrees, then tilt up a bit.", tool: "moveDock", expected: []),
@@ -130,6 +131,8 @@ final class Runner {
             case .functionCall(let call):
                 calls.append(call.name)
                 details.append("\(call.name) \(call.arguments)")
+                let arguments = try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8)) as? [String: Any]
+                if let zoom = arguments?["zoom"] as? Double, zoom > 1 { calls.append("\(call.name) zoomed") }
                 if call.arguments.contains("\"both\"") { calls.append("\(call.name) both") }
                 for event in LiveSession.functionOutputEvents(callId: call.callId, output: Self.output(for: call)) {
                     try? await send(event)
