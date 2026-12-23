@@ -355,66 +355,6 @@ class DBHelper {
         return embeddings
     }
     
-    func clearDatabase() {
-        let tables = ["face_embeddings", "user_interactions", "users"]
-        
-        for table in tables {
-            let deleteSQL = "DELETE FROM \(table)"
-            var statement: OpaquePointer?
-            
-            if sqlite3_prepare_v2(db, deleteSQL, -1, &statement, nil) == SQLITE_OK {
-                if sqlite3_step(statement) == SQLITE_DONE {
-                    print("Successfully cleared table: \(table)")
-                } else {
-                    print("Error clearing table \(table): \(String(cString: sqlite3_errmsg(db)!))")
-                }
-            } else {
-                print("Error preparing clear statement for table \(table): \(String(cString: sqlite3_errmsg(db)!))")
-            }
-            
-            sqlite3_finalize(statement)
-        }
-        
-        print("Database cleared")
-    }
-
-    func resetAndReimport() {
-        clearDatabase()
-        deleteGeneratedImages()
-        setCSVImported(false)
-        print("CSV import flag reset")
-        _ = importPeopleFromCSV()
-    }
-
-    private func deleteGeneratedImages() {
-        let fileManager = FileManager.default
-
-        guard let documentsDirectory = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first else {
-            print("Unable to locate Documents directory for generated image cleanup")
-            return
-        }
-
-        do {
-            let fileURLs = try fileManager.contentsOfDirectory(at: documentsDirectory, includingPropertiesForKeys: nil)
-            var deletedCount = 0
-            for fileURL in fileURLs {
-                let fileName = fileURL.lastPathComponent
-                let fileExtension = fileURL.pathExtension.lowercased()
-                let shouldDeleteFrame = fileName.hasPrefix("frame_") && fileExtension == "jpg"
-                let shouldDeleteCrop = fileName.hasPrefix("cropped_") && fileExtension == "png"
-
-                guard shouldDeleteFrame || shouldDeleteCrop else { continue }
-
-                try fileManager.removeItem(at: fileURL)
-                deletedCount += 1
-                print("Deleted generated image: \(fileName)")
-            }
-            print("Deleted \(deletedCount) generated frame/cropped image files")
-        } catch {
-            print("Error deleting generated image files: \(error)")
-        }
-    }
-
     func getAllUsers() -> [User] {
         var users: [User] = []
         let query = "SELECT id, name FROM users ORDER BY name ASC"

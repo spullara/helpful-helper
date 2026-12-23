@@ -14,7 +14,9 @@ struct LiveE2E {
         Step(say: "Holly, what is my name?", tool: nil, expected: ["jane"]),
         Step(say: "Holly, what number is written on the sign in front of you?", tool: "observe", expected: ["42", "forty-two", "forty two"]),
         Step(say: "Holly, please nod yes.", tool: "animateGimbal", expected: []),
-        Step(say: "Holly, remember my face. My name is Jane, spelled J, A, N, E. That spelling is correct.", tool: "associateLastFaceWithUser", expected: [])
+        Step(say: "Holly, remember my face. My name is Jane, spelled J, A, N, E. That spelling is correct.", tool: "associateLastFaceWithUser", expected: []),
+        Step(say: "Holly, what is all around you?", tool: "observe both", expected: ["42", "forty-two", "forty two"]),
+        Step(say: "Holly, stop listening now.", tool: "stopListening", expected: [])
     ]
 
     static func main() async throws {
@@ -115,6 +117,7 @@ final class Runner {
                 lastActivity = Date()
             case .functionCall(let call):
                 calls.append(call.name)
+                if call.arguments.contains("\"both\"") { calls.append("\(call.name) both") }
                 for event in LiveSession.functionOutputEvents(callId: call.callId, output: Self.output(for: call)) {
                     try? await send(event)
                 }

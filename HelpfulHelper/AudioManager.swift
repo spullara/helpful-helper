@@ -22,8 +22,8 @@ class AudioManager {
         interleaved: true)!
     
     private var playbackConverter: PCMConverter?
+    private var wantsRecording = false
     private var isRecording = false
-    private var isPlaying = false
     private var isConnected = false
     
     // Activity logging
@@ -60,6 +60,18 @@ class AudioManager {
             self,
             selector: #selector(handleRouteChange),
             name: AVAudioSession.routeChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleConfigurationChange),
+            name: .AVAudioEngineConfigurationChange,
+            object: engine
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleInterruption),
+            name: AVAudioSession.interruptionNotification,
             object: nil
         )
         
@@ -137,8 +149,23 @@ class AudioManager {
         isConnected = true
     }
     
-    func startRecording() throws {
+    func startRecording() {
+        wantsRecording = true
         guard !isRecording else { return }
+        // Connecting fails until the user allows the microphone.
+        if !isConnected { try? connectNodes() }
+        do {
+            try beginRecording()
+        } catch {
+            logActivity("Failed to start recording: \(error.localizedDescription)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self, self.wantsRecording else { return }
+                self.startRecording()
+            }
+        }
+    }
+
+    private func beginRecording() throws {
         guard isConnected else { return }
 
         logActivity("Starting recording...")
@@ -158,13 +185,23 @@ class AudioManager {
             self.processingCallback(samples)
         }
         
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            converterNode.removeTap(onBus: 0)
+            throw error
+        }
         playerNode.play()
         isRecording = true
         logActivity("Recording started")
     }
     
     func stopRecording() {
+        wantsRecording = false
+        endRecording()
+    }
+
+    private func endRecording() {
         guard isRecording else { return }
         
         logActivity("Stopping recording...")
@@ -205,16 +242,6 @@ class AudioManager {
         return buffer
     }
 
-    func stopPlayback() {
-        guard isPlaying else { return }
-        
-        logActivity("Stopping playback...")
-        playerNode.stop()
-        engine.stop()
-        isPlaying = false
-        logActivity("Playback stopped")
-    }
-    
     @objc private func handleRouteChange(notification: Notification) {
         guard let userInfo = notification.userInfo,
               let reasonValue = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
@@ -231,13 +258,7 @@ class AudioManager {
         
         switch reason {
         case .newDeviceAvailable, .oldDeviceUnavailable, .categoryChange, .override:
-            if isRecording {
-                restartRecordingWithNewRoute()
-            }
-            if isPlaying {
-                restartPlaybackWithNewRoute()
-            }
-            try? connectNodes()
+            DispatchQueue.main.async { [weak self] in self?.reconnect() }
         default:
             break
         }
@@ -259,17 +280,24 @@ class AudioManager {
         
     }
     
-    private func restartRecordingWithNewRoute() {
-        logActivity("Restarting recording due to route change")
-        stopRecording()
-        try? connectNodes()
-        try? startRecording()
+    @objc private func handleConfigurationChange(notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.reconnect() }
     }
-    
-    private func restartPlaybackWithNewRoute() {
-        logActivity("Restarting playback due to route change")
-        stopPlayback()
+
+    @objc private func handleInterruption(notification: Notification) {
+        guard let value = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              AVAudioSession.InterruptionType(rawValue: value) == .ended else { return }
+        DispatchQueue.main.async { [weak self] in
+            try? AVAudioSession.sharedInstance().setActive(true)
+            self?.reconnect()
+        }
+    }
+
+    private func reconnect() {
+        if isRecording && engine.isRunning { return }
+        endRecording()
         try? connectNodes()
+        if wantsRecording { startRecording() }
     }
     
     private func logActivity(_ message: String) {

@@ -1,4 +1,6 @@
 import Foundation
+import AVFAudio
+import Speech
 import UIKit
 import DockKit
 
@@ -33,6 +35,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     @Published var latestTranscript: String = ""
     @Published var isSessionActive = false
     @Published var isSpeechActive: Bool = false
+    @Published var wakeWordProblem: String?
 
     private var audioManager: AudioManager?
     private let cameraCoordinator: CameraSessionCoordinator
@@ -40,7 +43,15 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     private let session = URLSession(configuration: .default)
     private let apiKey: String
     private var websocket: URLSessionWebSocketTask?
-    private var isRecording = false
+    private let wakeWord = WakeWordListener()
+    private var isStarted = false
+    private var isStopRequested = false
+    private var isInForeground = true
+    private var hasPermissions = false
+
+    // Speech around the wake word, sent when the session starts. The Live API accepts bursts of up to 5 seconds.
+    private var wakeAudio: [Int16] = []
+    private let sampleRate = 24000
 
     // The Live API has no turn events, so a pause in transcript fragments ends a turn.
     private let turnGap: TimeInterval = 1.5
@@ -57,16 +68,21 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         super.init()
 
         self.audioManager = AudioManager { [weak self] samples in
-            self?.processAudioSamples(samples)
+            DispatchQueue.main.async { self?.processAudioSamples(samples) }
         }
+        wakeWord.onWake = { [weak self] in self?.startSession(afterWakeWord: true) }
+        observeListeningConditions()
     }
 
     // MARK: - Session
 
-    func startSession() {
+    func startSession(afterWakeWord: Bool = false) {
         guard !isSessionActive else { return }
         isSessionActive = true
+        isStarted = false
+        isStopRequested = false
         lastPresence = ""
+        if !afterWakeWord { wakeAudio = [] }
 
         var request = URLRequest(url: LiveSession.url)
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
@@ -77,6 +93,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
 
         send(LiveSession.startEvent(pace: .current), on: socket)
         receiveMessages(from: socket)
+        updateListening()
     }
 
     func endSession() {
@@ -94,10 +111,12 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         guard websocket === socket else { return }
         websocket = nil
         isSessionActive = false
-        stopRecording()
+        isStarted = false
+        wakeAudio = []
         audioManager?.clearPlaybackBuffers()
         finishUserTurn()
         finishAssistantTurn()
+        updateListening()
     }
 
     private func send(_ payload: [String: Any], on socket: URLSessionWebSocketTask) {
@@ -149,7 +168,8 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
 
         switch event {
         case .started:
-            startRecording()
+            isStarted = true
+            sendWakeAudio(on: socket)
             sendPresence(on: socket)
         case .audio(let data):
             play(data)
@@ -168,13 +188,30 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     }
 
     private func run(_ call: LiveSession.FunctionCall, on socket: URLSessionWebSocketTask) {
+        if call.name == LiveSession.stopListening {
+            sendOutput("Listening stops now.", for: call, on: socket)
+            stopAfterGoodbye(on: socket)
+            return
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             let output = await self.toolHandler.output(for: call)
             guard self.websocket === socket else { return }
-            for event in LiveSession.functionOutputEvents(callId: call.callId, output: output) {
-                self.send(event, on: socket)
-            }
+            self.sendOutput(output, for: call, on: socket)
+        }
+    }
+
+    private func sendOutput(_ output: Any, for call: LiveSession.FunctionCall, on socket: URLSessionWebSocketTask) {
+        for event in LiveSession.functionOutputEvents(callId: call.callId, output: output) {
+            send(event, on: socket)
+        }
+    }
+
+    private func stopAfterGoodbye(on socket: URLSessionWebSocketTask) {
+        isStopRequested = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let self, self.websocket === socket else { return }
+            self.endSession()
         }
     }
 
@@ -198,6 +235,10 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         let transcript = assistantTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         assistantTranscript = ""
         if !transcript.isEmpty { latestTranscript = transcript }
+        if isStopRequested {
+            isStopRequested = false
+            endSession()
+        }
     }
 
     private func schedule(replacing previous: DispatchWorkItem?, _ action: @escaping () -> Void) -> DispatchWorkItem {
@@ -235,16 +276,39 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     // MARK: - Audio
 
     private func processAudioSamples(_ samples: [Int16]) {
-        guard isRecording, let websocket else { return }
+        guard let websocket else {
+            keepWakeAudio(samples, seconds: 2)
+            wakeWord.append(samples)
+            return
+        }
+        guard isStarted else {
+            keepWakeAudio(samples, seconds: 4.5)
+            return
+        }
 
         // Only the dock tracks people. While docked with nobody in view, send silence to keep the stream continuous.
         let isAudible = cameraCoordinator.dockState != .docked || cameraCoordinator.trackedSubjects.contains { subject in
             if case .person = subject { return true }
             return false
         }
-        let byteCount = samples.count * MemoryLayout<Int16>.size
-        let pcm = isAudible ? samples.withUnsafeBytes { Data($0) } : Data(count: byteCount)
-        send(LiveSession.audioEvent(pcm), on: websocket)
+        send(LiveSession.audioEvent(pcmData(isAudible ? samples[...] : Array(repeating: 0, count: samples.count)[...])), on: websocket)
+    }
+
+    private func keepWakeAudio(_ samples: [Int16], seconds: Double) {
+        wakeAudio += samples
+        wakeAudio.removeFirst(max(0, wakeAudio.count - Int(seconds * Double(sampleRate))))
+    }
+
+    private func sendWakeAudio(on socket: URLSessionWebSocketTask) {
+        for start in stride(from: 0, to: wakeAudio.count, by: sampleRate / 2) {
+            let end = min(start + sampleRate / 2, wakeAudio.count)
+            send(LiveSession.audioEvent(pcmData(wakeAudio[start..<end])), on: socket)
+        }
+        wakeAudio = []
+    }
+
+    private func pcmData(_ samples: ArraySlice<Int16>) -> Data {
+        samples.withUnsafeBytes { Data($0) }
     }
 
     private func play(_ audioData: Data) {
@@ -252,17 +316,55 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         try? audioManager?.play(samples: samples)
     }
 
-    private func startRecording() {
-        guard !isRecording else { return }
-        isRecording = true
-        UIApplication.shared.isIdleTimerDisabled = true
-        try? audioManager?.startRecording()
+    // MARK: - Listening
+
+    private func observeListeningConditions() {
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(settingsChanged), name: UserDefaults.didChangeNotification, object: nil)
+        center.addObserver(self, selector: #selector(enteredBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(enteringForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
+
+        Task { @MainActor [weak self] in
+            _ = await AVAudioApplication.requestRecordPermission()
+            await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { _ in continuation.resume() }
+            }
+            self?.hasPermissions = true
+            self?.updateListening()
+        }
     }
 
-    private func stopRecording() {
-        guard isRecording else { return }
-        isRecording = false
-        UIApplication.shared.isIdleTimerDisabled = false
-        audioManager?.stopRecording()
+    @objc private func settingsChanged() {
+        DispatchQueue.main.async { [weak self] in self?.updateListening() }
+    }
+
+    @objc private func enteredBackground() {
+        isInForeground = false
+        updateListening()
+    }
+
+    @objc private func enteringForeground() {
+        isInForeground = true
+        updateListening()
+    }
+
+    private func updateListening() {
+        let isWakeWordOn = hasPermissions && WakeWordListener.isEnabled
+        let problem = isWakeWordOn ? wakeWord.problem : nil
+        if wakeWordProblem != problem { wakeWordProblem = problem }
+
+        let isWaiting = isWakeWordOn && problem == nil && isInForeground && !isSessionActive
+        let needsMicrophone = isSessionActive || isWaiting
+        UIApplication.shared.isIdleTimerDisabled = needsMicrophone
+        if needsMicrophone {
+            audioManager?.startRecording()
+        } else {
+            audioManager?.stopRecording()
+        }
+        if isWaiting {
+            wakeWord.start()
+        } else {
+            wakeWord.stop()
+        }
     }
 }

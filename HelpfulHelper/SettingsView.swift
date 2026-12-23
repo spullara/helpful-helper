@@ -7,7 +7,7 @@ struct SettingsView: View {
     @State private var selectedUser: User?
     @State private var isEditingUser: Bool = false
     @FocusState private var isNewUserNameFocused: Bool
-    @State private var showUnassociateConfirmation = false
+    @AppStorage(WakeWordListener.enabledKey) private var wakeWordEnabled = true
     @AppStorage("showFaceLandmarks") private var showFaceLandmarks: Bool = false
     @AppStorage("liveMatchThreshold") private var liveMatchThreshold: Double = 0.4
     @AppStorage(AssistantPace.storageKey) private var assistantPace = AssistantPace.defaultValue
@@ -75,6 +75,7 @@ struct SettingsView: View {
                     }
 
                     Section(header: Text("Assistant")) {
+                        Toggle("Wake with \u{201C}Hey Holly\u{201D}", isOn: $wakeWordEnabled)
                         Picker("Speaking pace", selection: $assistantPace) {
                             ForEach(AssistantPace.allCases) { pace in
                                 Text(pace.label).tag(pace)
@@ -87,11 +88,6 @@ struct SettingsView: View {
 
                     Section(header: Text("Debug")) {
                         Toggle("Show face landmarks", isOn: $showFaceLandmarks)
-                        Button("Re-import sample faces") {
-                            DBHelper.shared.resetAndReimport()
-                            NotificationCenter.default.post(name: .sampleFacesReimported, object: nil)
-                            loadUsers()
-                        }
                     }
                 }
                 .listStyle(InsetGroupedListStyle())

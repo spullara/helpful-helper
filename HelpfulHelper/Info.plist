@@ -4,6 +4,8 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>We need access in order to hear</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>We listen for "Hey Holly" on this device</string>
 	<key>NSCameraUsageDescription</key>
 	<string>We need access to be able to see</string>
 	<key>UIBackgroundModes</key>

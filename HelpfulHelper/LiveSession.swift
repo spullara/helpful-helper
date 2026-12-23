@@ -27,6 +27,7 @@ enum LiveSession {
     static let url = URL(string: "wss://api.openai.com/v1/live/sessions")!
     static let model = "gpt-live-1.2"
     static let backendModel = "gpt-6-luna"
+    static let stopListening = "stopListening"
 
     struct FunctionCall {
         let name: String
@@ -150,15 +151,17 @@ enum LiveSession {
 
         Delegation policy:
         Backend tools:
-        - Cameras: look through the front or back camera and describe or read what is there.
+        - Cameras: look through the front camera, the back camera, or both, and describe or read what is there.
         - Web search: find current information.
         - Faces: remember the name of the person in front of you.
         - Gestures: move the dock to nod yes, shake no, wake up, or do a kapow flourish.
+        - Stop listening: end the conversation until someone wakes you again.
 
         Delegate to the backend when:
         - The answer depends on what you can see, or on current information.
         - Someone asks you to remember who they are, after you have confirmed the spelling of their name.
         - Someone asks for a gesture, or a gesture adds clear value. Use gestures sparingly.
+        - Someone asks you to stop listening or go to sleep. Say a goodbye of a few words. If they only say "stop" or "wait", stop speaking but keep listening.
         - The request needs careful reasoning.
 
         Do not delegate when:
@@ -173,10 +176,11 @@ enum LiveSession {
         You help "Holly", a voice assistant in a robotic device on a movable dock, during a live conversation.
         Transcripts can contain mistakes, unfinished phrases, and later corrections. Use the latest context. If a needed detail is unclear, ask for it.
 
-        - Use observe for any question about the surroundings. The front camera faces the user and the back camera faces away from the user. Trust the names that observe returns for recognized faces, and never guess the name of an unknown face.
+        - Use observe for any question about the surroundings. The front camera faces the user and the back camera faces away from the user. Use both when the user asks what is around, or does not say where to look. Trust the names that observe returns for recognized faces, and never guess the name of an unknown face.
         - Use web_search for current information.
         - Use associateLastFaceWithUser to remember the name of the person in front of the device. The device captures the face while the person speaks, so do not call observe first.
         - Use animateGimbal for gestures.
+        - Use stopListening only when the user asks the assistant to stop listening or go to sleep.
 
         Return only the relevant facts in one or two short plain sentences that are easy to say aloud. No Markdown or links.
         Report an action as complete only after its tool confirms success.
@@ -186,11 +190,11 @@ enum LiveSession {
         ["type": "web_search"],
         function(
             "observe",
-            "Captures a current image from a camera, with the names and positions of recognized faces.",
+            "Captures current camera images, with the names and positions of recognized faces.",
             ["camera": [
                 "type": "string",
-                "enum": ["front", "back"],
-                "description": "front faces the user; back faces away from the user."
+                "enum": ["front", "back", "both"],
+                "description": "front faces the user; back faces away from the user; both captures one image from each."
             ]]
         ),
         function(
@@ -202,7 +206,8 @@ enum LiveSession {
             "animateGimbal",
             "Animates the dock with a short physical gesture: agree (yes), disagree (no), greet (wakeup), or punctuate (kapow).",
             ["animation": ["type": "string", "enum": ["yes", "no", "wakeup", "kapow"]]]
-        )
+        ),
+        function(stopListening, "Ends the conversation. The assistant stops listening until someone wakes it again.", [:])
     ]
 
     private static func function(_ name: String, _ description: String, _ properties: [String: Any]) -> [String: Any] {

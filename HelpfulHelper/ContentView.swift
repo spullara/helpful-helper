@@ -5,10 +5,6 @@ import Vision
 import CoreFoundation
 import UIKit
 
-extension Notification.Name {
-    static let sampleFacesReimported = Notification.Name("sampleFacesReimported")
-}
-
 struct ContentView: View {
     @State private var selectedTab = 0
     @State private var userEmbeddingIndex: EmbeddingIndex?
@@ -82,15 +78,12 @@ struct MainView: View {
                             .foregroundColor(.white)
                             .cornerRadius(10)
                     }
+                }
 
-                    Button(action: resetDatabase) {
-                        Text("Reset")
-                            .font(.headline)
-                            .padding()
-                            .background(Color.orange)
-                            .foregroundColor(.white)
-                            .cornerRadius(10)
-                    }
+                if let problem = audioCoordinator.wakeWordProblem {
+                    Text(problem)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
 
                 if let image = lastCapturedImage {
@@ -232,11 +225,6 @@ struct MainView: View {
             guard requestedAt != nil else { return }
             toggleSession()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .sampleFacesReimported)) { _ in
-            resetFaceMatchingState()
-            loadFaceEmbeddings()
-            print("Sample faces re-imported; embedding indexes reloaded")
-        }
         .onAppear {
             loadFaceEmbeddings()
 
@@ -283,22 +271,6 @@ struct MainView: View {
         } else {
             audioCoordinator.startSession()
         }
-    }
-
-    private func resetDatabase() {
-        DBHelper.shared.resetAndReimport()
-
-        resetFaceMatchingState()
-        loadFaceEmbeddings()
-
-        print("Database reset completed")
-    }
-
-    private func resetFaceMatchingState() {
-        // Reset state variables
-        faceEmbeddings = []
-        averageFaceEmbedding = nil
-        embeddingMatchLog = []
     }
 
     private func startCollectingEmbeddings() {

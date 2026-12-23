@@ -29,6 +29,20 @@ class ToolHandler {
 
     private func observe(_ arguments: [String: Any]) async throws -> Any {
         let camera = try requiredString("camera", in: arguments)
+        guard camera == "both" else { return try await look(through: camera) }
+
+        var content: [[String: Any]] = []
+        for camera in ["front", "back"] {
+            do {
+                content += try await look(through: camera)
+            } catch {
+                content.append(["type": "input_text", "text": "\(camera) camera. Error: no image is available."])
+            }
+        }
+        return content
+    }
+
+    private func look(through camera: String) async throws -> [[String: Any]] {
         let imageData = try await cameraCoordinator.captureImage(from: camera)
         let faces = cameraCoordinator.identifyFaces(in: imageData).map { face in
             let box = face.bbox
