@@ -195,6 +195,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             restartIdleTimer(on: socket)
             userSpoke(on: socket)
         case .assistantTranscript(let text):
+            voiceMonitor.assistantSpoke()
             assistantTranscript += text
             restartIdleTimer(on: socket)
             assistantTurnEnd = schedule(replacing: assistantTurnEnd, after: turnGap) { [weak self] in self?.finishAssistantTurn() }
@@ -202,6 +203,8 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             run(call, on: socket)
         case .error(let message):
             print("Live error: \(message)")
+        case .other("session.delegation.created"):
+            voiceMonitor.log("work handed over")
         case .closed, .other:
             break
         }
@@ -216,7 +219,9 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
+            self.voiceMonitor.log("\(call.name) starts")
             let output = await self.toolHandler.output(for: call)
+            self.voiceMonitor.log("\(call.name) ends")
             guard self.websocket === socket else { return }
             self.sendOutput(output, for: call, on: socket)
             self.restartIdleTimer(on: socket)
@@ -276,6 +281,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
 
     private func finishAssistantTurn() {
         assistantTurnEnd?.cancel()
+        voiceMonitor.assistantStopped()
         let transcript = assistantTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         assistantTranscript = ""
         if !transcript.isEmpty { TranscriptLog.shared.add(transcript) }

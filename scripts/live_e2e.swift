@@ -49,6 +49,8 @@ final class Runner {
     private var calls: [String] = []
     private var details: [String] = []
     private var timeline = ""
+    private var requestEnd = Date()
+    private var isTalking = false
     private var replyLengthAfterTools = 0
     private var runningTools = 0
     private var errors: [String] = []
@@ -88,11 +90,13 @@ final class Runner {
             calls = []
             details = []
             timeline = ""
+            isTalking = false
             replyLengthAfterTools = 0
             if let context = step.context { try? await send(LiveSession.contextEvent(context)) }
             if let event = step.event { try? await send(event) }
             pendingAudio = audio
             _ = await wait(15, until: { self.pendingAudio.isEmpty })
+            requestEnd = Date()
             lastActivity = Date()
             let matched = await wait(40, until: {
                 let text = self.reply.lowercased()
@@ -136,6 +140,8 @@ final class Runner {
             case .audio(let data): trackPacing(data)
             case .assistantTranscript(let delta):
                 reply += delta
+                if !isTalking { mark("talks") }
+                isTalking = true
                 timeline += delta
                 lastActivity = Date()
             case .functionCall(let call):
@@ -148,12 +154,12 @@ final class Runner {
                 }
                 if let zoom = arguments?["zoom"] as? Double, zoom > 1 { calls.append("\(call.name) zoomed") }
                 if call.arguments.contains("\"both\"") { calls.append("\(call.name) both") }
-                timeline += " [\(call.name) starts] "
+                mark("\(call.name) starts")
                 runningTools += 1
                 Task {
                     // Real tools take time.
                     try? await Task.sleep(for: .seconds(2))
-                    timeline += " [\(call.name) ends] "
+                    mark("\(call.name) ends")
                     replyLengthAfterTools = reply.count
                     runningTools -= 1
                     lastActivity = Date()
@@ -163,9 +169,16 @@ final class Runner {
                 }
             case .closed(let reason): closedReason = reason
             case .error(let message): errors.append(message)
+            case .other("session.delegation.created"): mark("work handed over")
             case .userTranscript, .other: break
             }
         }
+    }
+
+    /// Notes an event with the time since the user stopped talking.
+    private func mark(_ event: String) {
+        isTalking = false
+        timeline += String(format: " [%.1f s: %@] ", Date().timeIntervalSince(requestEnd), event)
     }
 
     private func trackPacing(_ data: Data) {

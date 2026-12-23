@@ -10,6 +10,8 @@ final class VoiceMonitor {
     private var mutedSpeech: TimeInterval = 0
     private var sentSpeech: TimeInterval = 0
     private var lastUserSpeech: Date?
+    private var requestEnd: Date?
+    private var isAssistantTalking = false
 
     func start() {
         lastUserSpeech = nil
@@ -18,6 +20,23 @@ final class VoiceMonitor {
 
     func userSpoke() {
         lastUserSpeech = Date()
+        requestEnd = lastUserSpeech
+        isAssistantTalking = false
+    }
+
+    func assistantSpoke() {
+        if !isAssistantTalking { log("Holly talks") }
+        isAssistantTalking = true
+    }
+
+    func assistantStopped() {
+        isAssistantTalking = false
+    }
+
+    /// Logs an event with the time since the last user words.
+    func log(_ event: String) {
+        guard let requestEnd else { return }
+        print("[Timing] +\(seconds(Date().timeIntervalSince(requestEnd))) \(event)")
     }
 
     func voiceArrived(at arrival: Date, playbackEnd: Date?) {

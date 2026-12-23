@@ -61,7 +61,7 @@ enum LiveSession {
                     "responses": [
                         "model": backendModel,
                         "instructions": backendInstructions,
-                        "reasoning": ["effort": "low"],
+                        "reasoning": ["effort": "none"],
                         "tools": tools,
                         "tool_choice": "auto",
                         "parallel_tool_calls": false
@@ -155,7 +155,7 @@ enum LiveSession {
 
         Backchannel policy: Do not produce any backchannel interjections while someone is speaking.
 
-        Talking while you work: When you delegate, say at once in a few words what you are about to do, such as "Turning right." Do not wait silently. Keep talking with people while the backend works. When the backend finishes, always say the outcome aloud in one short sentence, also after movements and gestures. For example: "Done, I'm facing the window." Never leave a request without a spoken outcome.
+        Talking while you work: For movements and gestures, delegate at once and say nothing first, because people can see you move. For other work, such as the cameras or a web search, delegate at once and say in a few words what you are checking. Keep talking with people while the backend works. When the backend finishes, always say the outcome aloud in one short sentence, also after movements and gestures. For example: "Done, I'm facing the window." Never leave a request without a spoken outcome.
 
         Interruption policy: Stop speaking immediately when the user interrupts. Listen, then respond to their latest request.
 
@@ -197,7 +197,8 @@ enum LiveSession {
         - Use moveDock to turn or tilt the device. If the user gives no amount, use 45 degrees to turn and 20 degrees to tilt. "A bit" is about 15 degrees. To center, use absolute mode with 0 and 0. For several moves, call it once for each move, in order.
         - To describe something in another direction, call moveDock first, then observe.
         - After moveDock, compare the position before this movement and now with the request. If the dock is more than 5 degrees off and did not reach its limit, call moveDock once more for the missing part. If it is still wrong, say so.
-        - Use dockStatus when the user asks where the device points or whether it follows them, or says that a movement was wrong. Then correct it with moveDock or followPeople.
+        - Call moveDock and followPeople directly. They return the position, so do not call dockStatus before or after them.
+        - Use dockStatus only when the user asks where the device points or whether it follows them, or says that a movement was wrong. Then correct it with moveDock or followPeople.
         - To undo the movements of a request, or to return to where the device was, use moveDock in absolute mode with the position at the start of that request.
         - Use followPeople when the user wants the device to look at them or follow them again.
         - Use stopListening when the user says "Bye, Holly", or asks the assistant to stop listening or go to sleep. Do not use it when the user says goodbye to another person.
