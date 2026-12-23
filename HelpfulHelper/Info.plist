@@ -8,6 +8,13 @@
 	<string>We listen for "Hey Holly" on this device</string>
 	<key>NSCameraUsageDescription</key>
 	<string>We need access to be able to see</string>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>HollyGreen</string>
+		<key>UIImageName</key>
+		<string>Holly</string>
+	</dict>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

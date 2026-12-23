@@ -32,24 +32,49 @@ struct StartupView: View {
     @State private var knownFaces: KnownFaces?
 
     var body: some View {
-        if let knownFaces {
-            ContentView(knownFaces: knownFaces)
-        } else {
-            VStack(spacing: 16) {
-                ProgressView()
-                    .controlSize(.large)
-                Text(step.rawValue)
-                    .font(.headline)
-                if step == .faceModel {
-                    Text("This takes longer after an update.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+        ZStack {
+            if let knownFaces {
+                ContentView(knownFaces: knownFaces)
+            } else {
+                splash
+                    .transition(.opacity)
+                    .task { await start() }
             }
-            .multilineTextAlignment(.center)
-            .padding()
-            .task { await start() }
         }
+        .animation(.easeOut(duration: 0.35), value: knownFaces == nil)
+    }
+
+    /// Holly has the same size and position as on the launch screen, so the change is not visible.
+    private var splash: some View {
+        ZStack {
+            Color(.hollyGreen)
+            Image(.holly)
+                .accessibilityHidden(true)
+                .overlay(alignment: .top) {
+                    VStack(spacing: 4) {
+                        Text("Holly")
+                            .font(.system(size: 52, weight: .bold, design: .rounded))
+                        Text("the Helpful Helper")
+                            .font(.system(.title3, design: .rounded, weight: .medium))
+                            .opacity(0.85)
+                    }
+                    .fixedSize()
+                    .alignmentGuide(.top) { $0[.bottom] + 24 }
+                }
+                .overlay(alignment: .bottom) {
+                    VStack(spacing: 14) {
+                        ProgressView()
+                            .tint(.white)
+                        Text(step.rawValue)
+                            .font(.system(.subheadline, design: .rounded, weight: .medium))
+                            .opacity(0.85)
+                    }
+                    .fixedSize()
+                    .alignmentGuide(.bottom) { $0[.top] - 48 }
+                }
+        }
+        .foregroundStyle(.white)
+        .ignoresSafeArea()
     }
 
     private func start() async {
