@@ -224,7 +224,7 @@ struct MainView: View {
 
     // Add this new function to start the back camera face detection
     private func startBackCameraFaceDetection() {
-        backCameraFaceTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+        backCameraFaceTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
             Task {
                 await findBackCameraFace()
             }

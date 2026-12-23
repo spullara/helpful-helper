@@ -74,6 +74,10 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var liveSpeakingSamples: [Double] = []
     private var liveLookingSamples: [Double] = []
     var knownFaces: KnownFaces?
+    /// Face checks are less frequent when no conversation is active, to keep the phone cool.
+    var isConversationActive = false
+    private var faceDetectionTick = 0
+    private var livePresenceTick = 0
     private var nameToConfirm: String?
     @Published var trackedSubjects: [DockAccessory.TrackedSubjectType] = []
     @Published var frontFaceObservations: [VNFaceObservation] = []
@@ -147,7 +151,12 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             print("Failed to setup back camera")
         }
         
+        let costs = (session.hardwareCost, session.systemPressureCost)
+        for input in session.inputs.compactMap({ $0 as? AVCaptureDeviceInput }) {
+            reduceLoad(of: input.device)
+        }
         session.commitConfiguration()
+        print("[Camera] Hardware cost \(costs.0) to \(session.hardwareCost), system pressure cost \(costs.1) to \(session.systemPressureCost)")
         self.multiCamSession = session
         
         // Start the session
@@ -163,6 +172,30 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         startFaceDetectionTimer()
         
         print("Camera session setup completed")
+    }
+
+    /// Two cameras at full HD and 30 frames per second make the phone hot.
+    private func reduceLoad(of camera: AVCaptureDevice) {
+        let framesPerSecond = 15.0
+        let formats = camera.formats.filter { format in
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return format.isMultiCamSupported && size.width == 1280 && size.height == 720
+                && format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= framesPerSecond && framesPerSecond <= $0.maxFrameRate }
+        }
+        guard let format = formats.first(where: \.isVideoBinned) ?? formats.first else {
+            print("[Camera] No smaller format for \(camera.localizedName)")
+            return
+        }
+        do {
+            try camera.lockForConfiguration()
+            camera.activeFormat = format
+            let duration = CMTime(value: 1, timescale: CMTimeScale(framesPerSecond))
+            camera.activeVideoMinFrameDuration = duration
+            camera.activeVideoMaxFrameDuration = duration
+            camera.unlockForConfiguration()
+        } catch {
+            print("[Camera] Could not reduce the load of \(camera.localizedName): \(error)")
+        }
     }
 
     @objc private func cameraFailed(_ notification: Notification) {
@@ -208,14 +241,15 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             guard let self else { return }
 
             self.faceDetectionTimer?.invalidate()
-            self.faceDetectionTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            self.faceDetectionTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
                 self?.detectFacesInLatestFrames()
             }
         }
     }
 
     private func detectFacesInLatestFrames() {
-        guard !faceDetectionInFlight else { return }
+        faceDetectionTick += 1
+        guard !faceDetectionInFlight, isConversationActive || faceDetectionTick % 5 == 0 else { return }
 
         let (frontFrame, backFrame) = latestFrameSnapshot()
         guard frontFrame != nil || backFrame != nil else {
@@ -758,7 +792,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     }
 
     private func tickLivePresence() {
-        guard !livePresenceInFlight else { return }
+        livePresenceTick += 1
+        guard !livePresenceInFlight, isConversationActive || livePresenceTick % 4 == 0 else { return }
         livePresenceInFlight = true
 
         Task { [weak self] in

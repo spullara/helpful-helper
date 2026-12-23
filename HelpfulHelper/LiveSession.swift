@@ -80,6 +80,13 @@ enum LiveSession {
         ["type": "session.thinking.append", "delegation_id": NSNull(), "content": content]
     }
 
+    /// Makes the assistant say goodbye after nobody talked for a while.
+    static let idleEvent: [String: Any] = [
+        "type": "session.commentary.append",
+        "delegation_id": NSNull(),
+        "content": "Nobody has talked to you for one minute, so you are going to sleep. Say a goodbye of a few words aloud now. Do not delegate."
+    ]
+
     /// `output` is a string, or an array of Responses content parts when it includes images.
     static func functionOutputEvents(callId: String, output: Any) -> [[String: Any]] {
         [

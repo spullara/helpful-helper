@@ -46,6 +46,10 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     private let voiceMonitor = VoiceMonitor()
     private var isStarted = false
     private var isStopRequested = false
+    private var isGoingToSleep = false
+    private let idleLimit: TimeInterval = 60
+    private var idleTimer: DispatchWorkItem?
+    private var goodbyeLimit: DispatchWorkItem?
     private var isInForeground = true
     private var hasPermissions = false
 
@@ -82,6 +86,8 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         isSessionActive = true
         isStarted = false
         isStopRequested = false
+        isGoingToSleep = false
+        cameraCoordinator.isConversationActive = true
         lastPresence = ""
         voiceMonitor.start()
         cameraCoordinator.listenUntilPersonIsSeen()
@@ -115,6 +121,9 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         websocket = nil
         isSessionActive = false
         isStarted = false
+        idleTimer?.cancel()
+        goodbyeLimit?.cancel()
+        cameraCoordinator.isConversationActive = false
         wakeAudio = []
         audioManager?.clearPlaybackBuffers()
         finishUserTurn()
@@ -174,6 +183,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         switch event {
         case .started:
             isStarted = true
+            restartIdleTimer(on: socket)
             sendWakeAudio(on: socket)
             sendPresence(on: socket)
         case .audio(let data):
@@ -181,10 +191,13 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             play(data)
         case .userTranscript:
             voiceMonitor.userSpoke()
+            stayAwake()
+            restartIdleTimer(on: socket)
             userSpoke(on: socket)
         case .assistantTranscript(let text):
             assistantTranscript += text
-            assistantTurnEnd = schedule(replacing: assistantTurnEnd) { [weak self] in self?.finishAssistantTurn() }
+            restartIdleTimer(on: socket)
+            assistantTurnEnd = schedule(replacing: assistantTurnEnd, after: turnGap) { [weak self] in self?.finishAssistantTurn() }
         case .functionCall(let call):
             run(call, on: socket)
         case .error(let message):
@@ -195,6 +208,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     }
 
     private func run(_ call: LiveSession.FunctionCall, on socket: URLSessionWebSocketTask) {
+        restartIdleTimer(on: socket)
         if call.name == LiveSession.stopListening {
             sendOutput("Listening stops now.", for: call, on: socket)
             stopAfterGoodbye(on: socket)
@@ -205,6 +219,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             let output = await self.toolHandler.output(for: call)
             guard self.websocket === socket else { return }
             self.sendOutput(output, for: call, on: socket)
+            self.restartIdleTimer(on: socket)
         }
     }
 
@@ -216,10 +231,32 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
 
     private func stopAfterGoodbye(on socket: URLSessionWebSocketTask) {
         isStopRequested = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+        isGoingToSleep = false
+        goodbyeLimit = schedule(replacing: goodbyeLimit, after: 6) { [weak self] in
             guard let self, self.websocket === socket else { return }
             self.endSession()
         }
+    }
+
+    // MARK: - Idle
+
+    private func restartIdleTimer(on socket: URLSessionWebSocketTask) {
+        guard !isStopRequested else { return }
+        idleTimer = schedule(replacing: idleTimer, after: idleLimit) { [weak self] in
+            guard let self, self.websocket === socket else { return }
+            print("[Idle] Nobody talked for \(Int(self.idleLimit))s. Going to sleep.")
+            self.stopAfterGoodbye(on: socket)
+            self.isGoingToSleep = true
+            self.send(LiveSession.idleEvent, on: socket)
+        }
+    }
+
+    /// Someone talked during the idle goodbye, so the conversation continues.
+    private func stayAwake() {
+        guard isGoingToSleep else { return }
+        isGoingToSleep = false
+        isStopRequested = false
+        goodbyeLimit?.cancel()
     }
 
     // MARK: - Turns
@@ -229,7 +266,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             isSpeechActive = true
             sendPresence(on: socket)
         }
-        userTurnEnd = schedule(replacing: userTurnEnd) { [weak self] in self?.finishUserTurn() }
+        userTurnEnd = schedule(replacing: userTurnEnd, after: turnGap) { [weak self] in self?.finishUserTurn() }
     }
 
     private func finishUserTurn() {
@@ -248,10 +285,14 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         }
     }
 
-    private func schedule(replacing previous: DispatchWorkItem?, _ action: @escaping () -> Void) -> DispatchWorkItem {
+    private func schedule(
+        replacing previous: DispatchWorkItem?,
+        after delay: TimeInterval,
+        _ action: @escaping () -> Void
+    ) -> DispatchWorkItem {
         previous?.cancel()
         let item = DispatchWorkItem(block: action)
-        DispatchQueue.main.asyncAfter(deadline: .now() + turnGap, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
         return item
     }
 

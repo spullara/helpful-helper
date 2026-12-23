@@ -9,6 +9,7 @@ struct LiveE2E {
         let tool: String?
         let expected: [String]
         var context: String?
+        var event: [String: Any]?
     }
 
     static let steps = [
@@ -22,6 +23,7 @@ struct LiveE2E {
         Step(say: "Holly, what is all around you?", tool: "observe both", expected: ["42", "forty-two", "forty two"]),
         Step(say: "Holly, turn left ninety degrees, then tilt up a bit.", tool: "moveDock", expected: []),
         Step(say: "Holly, look back at me.", tool: "followPeople", expected: []),
+        Step(say: "", tool: nil, expected: ["bye", "sleep", "night", "later", "quiet", "rest"], event: LiveSession.idleEvent),
         Step(say: "Holly, stop listening now.", tool: "stopListening", expected: [])
     ]
 
@@ -58,7 +60,7 @@ final class Runner {
     }
 
     func run(_ steps: [LiveE2E.Step]) async throws -> (String, Bool) {
-        let speech = try steps.map { try Self.synthesize($0.say) }
+        let speech = try steps.map { $0.say.isEmpty ? Data() : try Self.synthesize($0.say) }
         socket.resume()
         Task { await receive() }
         do {
@@ -79,6 +81,7 @@ final class Runner {
             calls = []
             details = []
             if let context = step.context { try? await send(LiveSession.contextEvent(context)) }
+            if let event = step.event { try? await send(event) }
             pendingAudio = audio
             _ = await wait(15, until: { self.pendingAudio.isEmpty })
             lastActivity = Date()
@@ -91,7 +94,7 @@ final class Runner {
             passed = passed && matched
             lines += [
                 "## \(matched ? "PASS" : "FAIL")",
-                "- User: \(step.say)",
+                "- User: \(step.say.isEmpty ? "(silent for one minute)" : step.say)",
                 "- Tools: \(details.isEmpty ? "none" : details.joined(separator: ", "))",
                 "- Holly: \(reply.trimmingCharacters(in: .whitespacesAndNewlines))",
                 ""
