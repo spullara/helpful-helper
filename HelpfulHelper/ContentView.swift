@@ -29,15 +29,9 @@ struct ContentView: View {
 }
 
 struct MainView: View {
-    private var faceIdentifier = Faces()
 
     @StateObject private var sessionCoordinator: CameraSessionCoordinator
     @StateObject private var audioCoordinator: AudioStreamCoordinator
-
-    // New state variables for face embedding collection
-    @State private var faceEmbeddings: [[Float]] = []
-    @State private var embeddingTimer: Timer?
-    @State private var isCollectingFace = false
 
     private let knownFaces: KnownFaces
     @State private var hasAppeared = false
@@ -170,13 +164,6 @@ struct MainView: View {
             .padding(.top, 4)
         }
         .padding([.horizontal, .bottom])
-        .onReceive(audioCoordinator.$isSpeechActive) { isSpeechActive in
-            if isSpeechActive {
-                startCollectingEmbeddings()
-            } else {
-                stopCollectingEmbeddings()
-            }
-        }
         .onReceive(sessionCoordinator.$sessionToggleRequestedAt) { requestedAt in
             guard requestedAt != nil else { return }
             toggleSession()
@@ -187,7 +174,7 @@ struct MainView: View {
                 knownFaces.reloadUsers()
             } else {
                 hasAppeared = true
-                sessionCoordinator.attachEmbeddingIndexes(face: knownFaces.faces, user: knownFaces.users)
+                sessionCoordinator.knownFaces = knownFaces
             }
 
             // Start the back camera face detection timer
@@ -235,79 +222,6 @@ struct MainView: View {
         }
     }
 
-    private func startCollectingEmbeddings() {
-        faceEmbeddings = []
-        embeddingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
-            Task {
-                await collectFaceEmbedding()
-            }
-        }
-        print("Started collecting face embeddings.")
-    }
-
-    private func stopCollectingEmbeddings() {
-        embeddingTimer?.invalidate()
-        embeddingTimer = nil
-        calculateAverageFaceEmbedding()
-        print("Stopped collecting face embeddings.")
-    }
-
-    private func collectFaceEmbedding() async {
-        guard !isCollectingFace else { return }
-        isCollectingFace = true
-        defer { isCollectingFace = false }
-        do {
-            let capturedImage = try await sessionCoordinator.captureFace()
-
-            // Check if there's a tracked person with looking confidence > 0.8
-            if let _ = sessionCoordinator.trackedSubjects.first(where: { subject in
-                if case .person(let person) = subject,
-                   let lookingConfidence = person.lookingAtCameraConfidence,
-                   lookingConfidence > 0.8 {
-                    return true
-                }
-                return false
-            }) {
-                if let embedding = await biggestFaceEmbedding(in: capturedImage) {
-                    faceEmbeddings.append(embedding)
-                }
-            }
-        } catch {
-            print("Face capture error: \(error)")
-        }
-    }
-
-    /// Runs face recognition off the main thread, which must stay free for audio.
-    private func biggestFaceEmbedding(in image: UIImage) async -> [Float]? {
-        let faceIdentifier = faceIdentifier
-        return await Task.detached(priority: .utility) {
-            Self.biggestFace(in: faceIdentifier.findFaces(image: image))?.embedding
-        }.value
-    }
-
-    private func calculateAverageFaceEmbedding() {
-        guard let averageEmbedding = averageEmbeddings(faceEmbeddings) else { return }
-        faceEmbeddings = []
-
-        Task.detached(priority: .utility) { [sessionCoordinator, knownFaces] in
-            do {
-                let image = try await sessionCoordinator.captureFace()
-                guard let fileName = DBHelper.shared.saveFrameAsImage(image),
-                      let embeddingId = DBHelper.shared.storeFaceEmbedding(averageEmbedding, filename: fileName) else { return }
-                knownFaces.faces.add(vector: averageEmbedding, localIdentifier: fileName)
-                print("Stored average face embedding with ID: \(embeddingId)")
-            } catch {
-                print("Error capturing face image: \(error)")
-            }
-        }
-    }
-
-    private nonisolated static func biggestFace(in faces: [(bbox: CGRect, embedding: [Float], aligned: CGImage)]) -> (bbox: CGRect, embedding: [Float], aligned: CGImage)? {
-        faces.max { lhs, rhs in
-            lhs.bbox.width * lhs.bbox.height < rhs.bbox.width * rhs.bbox.height
-        }
-    }
-
     // Add this new function to start the back camera face detection
     private func startBackCameraFaceDetection() {
         backCameraFaceTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
@@ -319,15 +233,12 @@ struct MainView: View {
 
     private func findBackCameraFace() async {
         do {
-            let capturedImage = try await sessionCoordinator.captureImage(from: "back")
-            guard let image = UIImage(data: capturedImage), let embedding = await biggestFaceEmbedding(in: image) else {
-                bestMatchName = "No face detected"
-                return
-            }
-            let match = await Task.detached(priority: .utility) {
-                DBHelper.shared.findBestMatchingUser(for: embedding)
+            let image = try await sessionCoordinator.captureImage(from: "back")
+            // Face recognition must stay off the main thread, which handles audio.
+            let faces = await Task.detached(priority: .utility) { [sessionCoordinator] in
+                sessionCoordinator.identifyFaces(in: image)
             }.value
-            bestMatchName = match?.0.name ?? "Unknown face"
+            bestMatchName = faces.max { $0.bbox.width < $1.bbox.width }?.name ?? "No face detected"
         } catch {
             print("Error capturing back camera image: \(error)")
         }

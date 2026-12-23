@@ -33,7 +33,7 @@ struct Env {
 
 class AudioStreamCoordinator: NSObject, ObservableObject {
     @Published var isSessionActive = false
-    @Published var isSpeechActive: Bool = false
+    private var isSpeechActive = false
     @Published var wakeWordProblem: String?
 
     private var audioManager: AudioManager?
@@ -234,7 +234,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
 
     private func finishUserTurn() {
         userTurnEnd?.cancel()
-        if isSpeechActive { isSpeechActive = false }
+        isSpeechActive = false
     }
 
     private func finishAssistantTurn() {

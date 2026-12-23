@@ -73,8 +73,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private let liveConfidenceWindowSize = 3
     private var liveSpeakingSamples: [Double] = []
     private var liveLookingSamples: [Double] = []
-    private weak var faceEmbeddingIndex: EmbeddingIndex?
-    private weak var userEmbeddingIndex: EmbeddingIndex?
+    var knownFaces: KnownFaces?
+    private var nameToConfirm: String?
     @Published var trackedSubjects: [DockAccessory.TrackedSubjectType] = []
     @Published var frontFaceObservations: [VNFaceObservation] = []
     @Published var backFaceObservations: [VNFaceObservation] = []
@@ -703,23 +703,57 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         livePresenceInFlight = false
     }
 
-    func attachEmbeddingIndexes(face: EmbeddingIndex, user: EmbeddingIndex) {
-        faceEmbeddingIndex = face
-        userEmbeddingIndex = user
-    }
-
+    /// Names each face, or calls it "unknown" until the person says their name.
     func identifyFaces(in jpegData: Data) -> [(name: String, score: Float, bbox: CGRect)] {
         guard let image = UIImage(data: jpegData) else { return [] }
-
-        let threshold = currentLiveMatchThreshold()
         return livePresenceFaces.findFaces(image: image).map { face in
-            guard let bestMatch = bestLiveIdentityMatch(for: face.embedding) else {
-                return (name: "unknown", score: 0, bbox: face.bbox)
-            }
-
-            let name = bestMatch.score >= threshold ? (bestMatch.name ?? "unknown") : "unknown"
-            return (name: name, score: bestMatch.score, bbox: face.bbox)
+            let match = identify(face.embedding)
+            return (name: match.name ?? "unknown", score: match.score, bbox: face.bbox)
         }
+    }
+
+    /// Saves the face in front of the device under the name that the person said.
+    func rememberFace(as name: String, isSamePerson: Bool) async -> String {
+        var samples: [[Float]] = []
+        var photo: CGImage?
+        for _ in 0..<12 where samples.count < 4 {
+            if let data = try? await captureImage(from: "front"), let image = UIImage(data: data) {
+                let faces = livePresenceFaces.findFaces(image: image).sorted { $0.bbox.width > $1.bbox.width }
+                if faces.count > 1, faces[1].bbox.width > faces[0].bbox.width * 0.7 {
+                    return "Not saved. Several people are equally close. Ask the person to come closer and say their name again."
+                }
+                if let face = faces.first {
+                    if let first = samples.first, calculateCosineSimilarity(embedding1: first, embedding2: face.embedding) < 0.4 {
+                        return "Not saved. The person in view changed. Ask them to face you and say their name again."
+                    }
+                    samples.append(face.embedding)
+                    photo = face.aligned
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        guard samples.count >= 2, let embedding = averageEmbeddings(samples), let photo else {
+            return "Not saved. No clear face is in front of the device. Ask the person to face you."
+        }
+
+        let saved = DBHelper.shared.getUserByName(name)
+        if let match = identify(embedding).name {
+            guard match.caseInsensitiveCompare(name) == .orderedSame else {
+                return "Not saved. This face is already saved as \(match). A name can be changed in Settings."
+            }
+        } else if let saved, !isSamePerson || nameToConfirm != saved.name {
+            // The assistant can claim this without asking, so it counts only after this question.
+            nameToConfirm = saved.name
+            return "Not saved. \(saved.name) is already saved with a different face. Ask if they are that person. If not, ask for their full name."
+        }
+
+        guard DBHelper.shared.addFace(embedding, photo: UIImage(cgImage: photo), to: saved, named: name) else {
+            return "Not saved. The device could not store the face."
+        }
+        nameToConfirm = nil
+        knownFaces?.reloadUsers()
+        print("[Faces] Saved a face for \(name)")
+        return "Saved. This person is \(name)."
     }
 
     private func tickLivePresence() {
@@ -736,7 +770,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             let imageData = try await captureImage(from: "front")
             if let image = UIImage(data: imageData),
                let face = Self.biggestFace(in: livePresenceFaces.findFaces(image: image)) {
-                let match = matchLiveFaceToUser(face.embedding)
+                logTop3MatchesIfNeeded(for: face.embedding)
+                let match = identify(face.embedding)
                 let alignedImage = UIImage(cgImage: face.aligned)
 
                 if !didLogOrientation {
@@ -748,8 +783,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 await MainActor.run {
                     lastLiveFaceDetectedAt = Date()
                     liveFaceDetected = true
-                    liveProbableUser = match?.name ?? "Unknown"
-                    liveProbableUserScore = match?.score ?? 0
+                    liveProbableUser = match.name ?? "Unknown"
+                    liveProbableUserScore = match.score
                     lastAlignedFace = alignedImage
                 }
             } else {
@@ -801,20 +836,6 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         liveLookingConfidence = liveLookingSamples.reduce(0, +) / Double(liveLookingSamples.count)
     }
 
-    private func matchLiveFaceToUser(_ faceEmbedding: [Float]) -> (name: String, score: Float)? {
-        logTop3MatchesIfNeeded(for: faceEmbedding)
-
-        guard let bestMatch = bestLiveIdentityMatch(for: faceEmbedding) else {
-            return nil
-        }
-
-        if bestMatch.score >= currentLiveMatchThreshold(), let name = bestMatch.name {
-            return (name: name, score: bestMatch.score)
-        }
-
-        return (name: "Unknown", score: bestMatch.score)
-    }
-
     private func currentLiveMatchThreshold() -> Float {
         if UserDefaults.standard.object(forKey: "liveMatchThreshold") == nil {
             return 0.40
@@ -828,45 +849,29 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         guard now.timeIntervalSince(lastTop3LogAt ?? .distantPast) >= 5 else { return }
 
         lastTop3LogAt = now
-        let userMatches = formattedTopMatches(in: userEmbeddingIndex, for: embedding)
-        let faceMatches = formattedTopMatches(in: faceEmbeddingIndex, for: embedding)
-        print("[FaceMatch] top3 user=[\(userMatches)] face=[\(faceMatches)]")
+        print("[FaceMatch] top3 user=[\(formattedTopMatches(in: knownFaces?.users, for: embedding))]")
     }
 
     private func formattedTopMatches(in index: EmbeddingIndex?, for embedding: [Float]) -> String {
         guard let index, index.getCount() > 0 else { return "" }
         let matches = index.search(vector: embedding, k: 3).compactMap { result -> (String, Float)? in
-            guard result.0 >= 0, result.0 < index.getCount() else { return nil }
-            return (index.getLocalIdentifier(result.0), result.1)
+            index.getLocalIdentifier(result.0).map { ($0, result.1) }
         }
 
         return matches.map { "(\($0.0), \(String(format: "%.3f", Double($0.1))))" }.joined(separator: ", ")
     }
 
-    private func bestLiveIdentityMatch(for faceEmbedding: [Float]) -> (name: String?, score: Float)? {
-        var matches: [(name: String?, score: Float)] = []
-
-        if let userMatch = bestEmbeddingIndexMatch(in: userEmbeddingIndex, for: faceEmbedding) {
-            matches.append((name: userMatch.identifier, score: userMatch.score))
+    /// Only faces with a name count. The name is nil when no person is similar enough.
+    private func identify(_ embedding: [Float]) -> (name: String?, score: Float) {
+        var best: (name: String?, score: Float) = (nil, 0)
+        if let users = knownFaces?.users, let result = users.search(vector: embedding, k: 1).first,
+           let name = users.getLocalIdentifier(result.0) {
+            best = (name, result.1)
         }
-
-        if let faceMatch = bestEmbeddingIndexMatch(in: faceEmbeddingIndex, for: faceEmbedding) {
-            let resolvedName = DBHelper.shared.findBestMatchingUser(for: faceEmbedding)?.0.name
-            matches.append((name: resolvedName, score: faceMatch.score))
+        if let (user, similarity) = DBHelper.shared.findBestMatchingUser(for: embedding), Float(similarity) > best.score {
+            best = (user.name, Float(similarity))
         }
-
-        return matches.max { $0.score < $1.score }
-    }
-
-    private func bestEmbeddingIndexMatch(in index: EmbeddingIndex?, for embedding: [Float]) -> (identifier: String, score: Float)? {
-        guard let index, index.getCount() > 0,
-              let result = index.search(vector: embedding, k: 1).first,
-              result.0 >= 0,
-              result.0 < index.getCount() else {
-            return nil
-        }
-
-        return (index.getLocalIdentifier(result.0), result.1)
+        return best.score >= currentLiveMatchThreshold() ? best : (nil, best.score)
     }
 
     private static func topSaliencyPerson(in subjects: [DockAccessory.TrackedSubjectType]) -> DockAccessory.TrackedPerson? {
@@ -1025,48 +1030,6 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         frameBufferLock.lock()
         defer { frameBufferLock.unlock() }
         return camera == .front ? latestFrontFrame : latestBackFrame
-    }
-
-    func captureFace() async throws -> UIImage {
-        let imageData = try await captureImage(from: "front")
-        guard let image = UIImage(data: imageData) else {
-            throw CameraSessionError.captureFailed
-        }
-
-        if let firstPerson = trackedSubjects.first(where: { 
-            if case .person = $0 { return true } 
-            return false 
-        }), case .person(let person) = firstPerson {
-            let centerX = person.rect.midX * image.size.width
-            let centerY = person.rect.midY * image.size.height
-            let originalWidth = person.rect.width * image.size.width
-            let originalHeight = person.rect.height * image.size.height
-            
-            let newWidth = min(originalWidth * 2, image.size.width)
-            let newHeight = min(originalHeight * 2, image.size.height)
-            
-            let x = max(0, centerX - newWidth / 2)
-            let y = max(0, centerY - newHeight / 2)
-            
-            let width = min(newWidth, image.size.width - x)
-            let height = min(newHeight, image.size.height - y)
-            
-            // the crop needs to be rotated
-            let cropRect = CGRect(
-                x: y,
-                y: x,
-                width: height,
-                height: width
-            )
-            
-            if cropRect.width > 0 && cropRect.height > 0,
-               let cgImage = image.cgImage,
-               let croppedCGImage = cgImage.cropping(to: cropRect) {
-                return UIImage(cgImage: croppedCGImage, scale: image.scale, orientation: image.imageOrientation)
-            }
-        }
-        
-        return image
     }
 }
 

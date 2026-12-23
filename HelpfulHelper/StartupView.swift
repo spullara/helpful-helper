@@ -1,14 +1,9 @@
 import SwiftUI
 
 struct KnownFaces {
-    let faces = EmbeddingIndex(name: "FaceEmbeddings", dim: 512)
     let users = EmbeddingIndex(name: "UserEmbeddings", dim: 512)
 
     init() {
-        for (embedding, identifier) in DBHelper.shared.getAllFaceEmbeddings() {
-            faces.add(vector: embedding, localIdentifier: identifier)
-        }
-        print("Loaded \(faces.getCount()) face embeddings into the index")
         reloadUsers()
     }
 

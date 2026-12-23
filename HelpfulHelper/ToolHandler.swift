@@ -14,8 +14,11 @@ class ToolHandler {
             switch call.name {
             case "observe":
                 return try await observe(arguments)
-            case "associateLastFaceWithUser":
-                return try associateLastFace(arguments)
+            case "rememberFace":
+                return await cameraCoordinator.rememberFace(
+                    as: try requiredString("name", in: arguments).trimmingCharacters(in: .whitespacesAndNewlines),
+                    isSamePerson: arguments["isSamePerson"] as? Bool ?? false
+                )
             case "animateGimbal":
                 return try await animateGimbal(arguments)
             case "moveDock":
@@ -69,13 +72,6 @@ class ToolHandler {
                 "detail": "auto"
             ]
         ]
-    }
-
-    private func associateLastFace(_ arguments: [String: Any]) throws -> String {
-        let userName = try requiredString("userName", in: arguments)
-        return DBHelper.shared.associateLastEmbeddingWithUser(userName: userName)
-            ? "Successfully associated the last face with user: \(userName)"
-            : "Failed to associate the last face with user: \(userName)"
     }
 
     private func animateGimbal(_ arguments: [String: Any]) async throws -> String {

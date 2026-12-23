@@ -57,11 +57,10 @@ class EmbeddingIndex {
         return resultArray
     }
     
-    func getLocalIdentifier(_ index: Int) -> String {
-        indexLock.lock();
-        let id = localIdentifiers[index]
-        indexLock.unlock()
-        return id
+    func getLocalIdentifier(_ index: Int) -> String? {
+        indexLock.lock()
+        defer { indexLock.unlock() }
+        return localIdentifiers.indices.contains(index) ? localIdentifiers[index] : nil
     }
     
     func getCount() -> Int {

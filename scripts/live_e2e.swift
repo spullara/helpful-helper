@@ -8,13 +8,17 @@ struct LiveE2E {
         let say: String
         let tool: String?
         let expected: [String]
+        var context: String?
     }
 
     static let steps = [
-        Step(say: "Holly, what is my name?", tool: nil, expected: ["jane"]),
+        Step(say: "Holly, what is two plus two?", tool: nil, expected: ["your name"],
+             context: "In view of the front camera: unknown. In view of the back camera: nobody. The main person is looking at you."),
+        Step(say: "My name is Jane.", tool: "rememberFace", expected: ["jane"]),
+        Step(say: "Holly, what is my name?", tool: nil, expected: ["jane"],
+             context: "In view of the front camera: Jane. In view of the back camera: nobody. The main person is looking at you."),
         Step(say: "Holly, what number is written on the sign in front of you?", tool: "observe", expected: ["42", "forty-two", "forty two"]),
         Step(say: "Holly, please nod yes.", tool: "animateGimbal", expected: []),
-        Step(say: "Holly, remember my face. My name is Jane, spelled J, A, N, E. That spelling is correct.", tool: "associateLastFaceWithUser", expected: []),
         Step(say: "Holly, what is all around you?", tool: "observe both", expected: ["42", "forty-two", "forty two"]),
         Step(say: "Holly, turn left ninety degrees, then tilt up a bit.", tool: "moveDock", expected: []),
         Step(say: "Holly, look back at me.", tool: "followPeople", expected: []),
@@ -67,7 +71,6 @@ final class Runner {
             return ("FAIL: session did not start. \(errors)", false)
         }
         let microphone = Task { await streamMicrophone() }
-        try? await send(LiveSession.contextEvent("In view of the front camera: Jane. In view of the back camera: nobody. The main person is looking at you."))
 
         var lines = ["# \(LiveSession.model) end-to-end run", ""]
         var passed = true
@@ -75,6 +78,7 @@ final class Runner {
             reply = ""
             calls = []
             details = []
+            if let context = step.context { try? await send(LiveSession.contextEvent(context)) }
             pendingAudio = audio
             _ = await wait(15, until: { self.pendingAudio.isEmpty })
             lastActivity = Date()
@@ -169,6 +173,7 @@ final class Runner {
     }
 
     private static func output(for call: LiveSession.FunctionCall) -> Any {
+        if call.name == "rememberFace" { return "Saved. This person is Jane." }
         guard call.name == "observe" else { return "Success." }
         return [
             ["type": "input_text", "text": "front camera. Faces: none detected."],

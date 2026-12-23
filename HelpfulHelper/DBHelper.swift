@@ -330,31 +330,6 @@ class DBHelper {
         }
     }
     
-    func getAllFaceEmbeddings() -> [([Float], String)] {
-        let sql = "SELECT embedding, filename FROM face_embeddings"
-        var statement: OpaquePointer?
-        var embeddings: [([Float], String)] = []
-        
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
-            print("Error preparing statement: \(String(cString: sqlite3_errmsg(db)!))")
-            return embeddings
-        }
-        
-        while sqlite3_step(statement) == SQLITE_ROW {
-            let blobPointer = sqlite3_column_blob(statement, 0)
-            let blobSize = sqlite3_column_bytes(statement, 0)
-            let filename = String(cString: sqlite3_column_text(statement, 1))
-            
-            if let blobPointer = blobPointer {
-                let data = Data(bytes: blobPointer, count: Int(blobSize))
-                embeddings.append((blobToFloatArray(data), filename))
-            }
-        }
-        
-        sqlite3_finalize(statement)
-        return embeddings
-    }
-    
     func getAllUsers() -> [User] {
         var users: [User] = []
         let query = "SELECT id, name FROM users ORDER BY name ASC"
@@ -401,33 +376,11 @@ class DBHelper {
         sqlite3_finalize(statement)
     }
 
-    func associateLastEmbeddingWithUser(userName: String) -> Bool {
-        // Get the last face embedding
-        let getLastEmbeddingSql = "SELECT id FROM face_embeddings ORDER BY date_created DESC LIMIT 1"
-        var statement: OpaquePointer?
-        var lastEmbeddingId: Int64?
-        
-        if sqlite3_prepare_v2(db, getLastEmbeddingSql, -1, &statement, nil) == SQLITE_OK {
-            if sqlite3_step(statement) == SQLITE_ROW {
-                lastEmbeddingId = sqlite3_column_int64(statement, 0)
-            }
-        }
-        sqlite3_finalize(statement)
-        
-        guard let embeddingId = lastEmbeddingId else {
-            print("No face embeddings found")
-            return false
-        }
-        
-        // Add or get the user
-        let userId = addUser(name: userName) ?? 0
-        
-        if userId == 0 {
-            print("Failed to add or get user")
-            return false
-        }
-        
-        // Associate the user with the embedding
+    /// Adds the face to the user, or to a new user with the name.
+    func addFace(_ embedding: [Float], photo: UIImage, to user: User?, named name: String) -> Bool {
+        guard let fileName = saveFrameAsImage(photo),
+              let embeddingId = storeFaceEmbedding(embedding, filename: fileName),
+              let userId = user?.id ?? addUser(name: name) else { return false }
         return relateUserToEmbedding(userId: userId, embeddingId: embeddingId)
     }
 
@@ -766,8 +719,8 @@ class DBHelper {
         return nil
     }
     
-    private func getUserByName(_ name: String) -> User? {
-        let query = "SELECT id, name FROM users WHERE name = ?"
+    func getUserByName(_ name: String) -> User? {
+        let query = "SELECT id, name FROM users WHERE name = ? COLLATE NOCASE"
         var statement: OpaquePointer?
         
         if sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK {
