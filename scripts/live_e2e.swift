@@ -182,12 +182,24 @@ final class Runner {
         defer { try? FileManager.default.removeItem(at: url) }
         let say = Process()
         say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        say.arguments = ["-o", url.path, "--data-format=LEI16@24000", text]
+        say.arguments = ["-o", url.path, "--data-format=LEF32@48000", text]
         try say.run()
         say.waitUntilExit()
-        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatInt16, interleaved: true)
-        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
-        try file.read(into: buffer)
-        return Data(bytes: buffer.int16ChannelData![0], count: Int(buffer.frameLength) * 2)
+
+        // Use the app's microphone path: 48 kHz float buffers, converted to 24 kHz PCM16.
+        let file = try AVAudioFile(forReading: url)
+        let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: true)!
+        let converter = PCMConverter(from: file.processingFormat, to: output)!
+        var pcm = Data()
+        while file.framePosition < file.length {
+            let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192)!
+            try file.read(into: buffer)
+            if let converted = converter.convert(buffer) {
+                pcm.append(Data(bytes: converted.int16ChannelData![0], count: Int(converted.frameLength) * 2))
+            }
+        }
+        let drift = abs(Double(pcm.count) / 48000 - Double(file.length) / 48000)
+        precondition(drift < 0.1, "Converted audio length is wrong by \(drift) s")
+        return pcm
     }
 }

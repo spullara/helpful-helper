@@ -6,5 +6,5 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
-swiftc -swift-version 5 -parse-as-library "$root/HelpfulHelper/LiveSession.swift" "$root/scripts/live_e2e.swift" -o "$build/live_e2e"
+swiftc -swift-version 5 -parse-as-library "$root/HelpfulHelper/LiveSession.swift" "$root/HelpfulHelper/PCMConverter.swift" "$root/scripts/live_e2e.swift" -o "$build/live_e2e"
 "$build/live_e2e" "${1:-$build/report.md}"

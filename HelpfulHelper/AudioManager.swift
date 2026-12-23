@@ -21,6 +21,7 @@ class AudioManager {
         channels: 1,
         interleaved: true)!
     
+    private var playbackConverter: PCMConverter?
     private var isRecording = false
     private var isPlaying = false
     private var isConnected = false
@@ -148,26 +149,9 @@ class AudioManager {
             return
         }
         
-        converterNode.installTap(onBus: 0, bufferSize: 8192, format: hardwareInputFormat) { [weak self] buffer, time in
-            let inputToProcessingConverter = AVAudioConverter(from: hardwareInputFormat, to: self!.processingFormat)!
-            guard let self = self else { return }
-            
-            let frameCount = AVAudioFrameCount(buffer.frameLength)
-            guard let convertedBuffer = AVAudioPCMBuffer(pcmFormat: self.processingFormat, frameCapacity: frameCount) else { return }
-            
-            var error: NSError?
-            let inputBlock: AVAudioConverterInputBlock = { inNumPackets, outStatus in
-                outStatus.pointee = .haveData
-                return buffer
-            }
-            
-            let status = inputToProcessingConverter.convert(to: convertedBuffer, error: &error, withInputFrom: inputBlock)
-            
-            if status == .error || error != nil {
-                print("Conversion failed: \(error?.localizedDescription ?? "unknown error")")
-                return
-            }
-            
+        guard let converter = PCMConverter(from: hardwareInputFormat, to: processingFormat) else { return }
+        converterNode.installTap(onBus: 0, bufferSize: 8192, format: hardwareInputFormat) { [weak self] buffer, _ in
+            guard let self, let convertedBuffer = converter.convert(buffer) else { return }
             guard let int16ChannelData = convertedBuffer.int16ChannelData else { return }
             let numFrames = Int(convertedBuffer.frameLength)
             let samples = Array(UnsafeBufferPointer(start: int16ChannelData[0], count: numFrames))
@@ -193,29 +177,16 @@ class AudioManager {
     func play(samples: [Int16]) throws {
         guard isConnected else { return }
         let hardwareOutputFormat = engine.outputNode.outputFormat(forBus: 0)
-        let processingToOutputConverter = AVAudioConverter(from: processingFormat, to: hardwareOutputFormat)!
+        if playbackConverter?.outputFormat != hardwareOutputFormat {
+            playbackConverter = PCMConverter(from: processingFormat, to: hardwareOutputFormat)
+        }
         
         guard let buffer = createBuffer(from: samples) else {
             logActivity("Failed to create buffer from samples")
             return
         }
         
-        let outputFrameCapacity = AVAudioFrameCount(Double(buffer.frameLength) * hardwareOutputFormat.sampleRate / processingFormat.sampleRate)
-        guard let convertedBuffer = AVAudioPCMBuffer(pcmFormat: hardwareOutputFormat, frameCapacity: outputFrameCapacity) else { return }
-        
-        var error: NSError?
-        let inputBlock: AVAudioConverterInputBlock = { inNumPackets, outStatus in
-            outStatus.pointee = .haveData
-            return buffer
-        }
-        
-        let status = processingToOutputConverter.convert(to: convertedBuffer, error: &error, withInputFrom: inputBlock)
-        
-        if status == .error || error != nil {
-            logActivity("Conversion failed: \(error?.localizedDescription ?? "unknown error")")
-            return
-        }
-        
+        guard let convertedBuffer = playbackConverter?.convert(buffer) else { return }
         playerNode.scheduleBuffer(convertedBuffer)
     }
     

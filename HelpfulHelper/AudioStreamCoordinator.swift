@@ -210,7 +210,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     // MARK: - Presence
 
     private func sendPresence(on socket: URLSessionWebSocketTask) {
-        let isLooking = cameraCoordinator.liveLookingConfidence >= 0.5
+        let isLooking = cameraCoordinator.dockState == .docked ? cameraCoordinator.liveLookingConfidence >= 0.5 : nil
         Task.detached { [weak self, cameraCoordinator] in
             var facts: [String] = []
             for camera in ["front", "back"] {
@@ -218,7 +218,9 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
                 let names = cameraCoordinator.identifyFaces(in: image).map(\.name).sorted()
                 facts.append("In view of the \(camera) camera: \(names.isEmpty ? "nobody" : names.joined(separator: ", ")).")
             }
-            facts.append("The main person is \(isLooking ? "" : "not ")looking at you.")
+            if let isLooking {
+                facts.append("The main person is \(isLooking ? "" : "not ")looking at you.")
+            }
             await self?.sendPresence(facts.joined(separator: " "), on: socket)
         }
     }
@@ -235,13 +237,13 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     private func processAudioSamples(_ samples: [Int16]) {
         guard isRecording, let websocket else { return }
 
-        // The Live API needs a continuous stream, so send silence while nobody is tracked.
-        let isPersonTracked = cameraCoordinator.trackedSubjects.contains { subject in
+        // Only the dock tracks people. While docked with nobody in view, send silence to keep the stream continuous.
+        let isAudible = cameraCoordinator.dockState != .docked || cameraCoordinator.trackedSubjects.contains { subject in
             if case .person = subject { return true }
             return false
         }
         let byteCount = samples.count * MemoryLayout<Int16>.size
-        let pcm = isPersonTracked ? samples.withUnsafeBytes { Data($0) } : Data(count: byteCount)
+        let pcm = isAudible ? samples.withUnsafeBytes { Data($0) } : Data(count: byteCount)
         send(LiveSession.audioEvent(pcm), on: websocket)
     }
 
