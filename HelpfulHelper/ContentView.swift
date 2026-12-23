@@ -89,6 +89,9 @@ struct MainView: View {
                                 )
                                     .aspectRatio(3/4, contentMode: .fit)
                                     .frame(width: geometry.size.width / 2 - 15)
+                                lookOverlay(for: "front")
+                                    .aspectRatio(3/4, contentMode: .fit)
+                                    .frame(width: geometry.size.width / 2 - 15)
                             }
                         } else {
                             Text("Front camera unavailable")
@@ -115,6 +118,9 @@ struct MainView: View {
                                     showLandmarks: showFaceLandmarks,
                                     dockSubject: nil
                                 )
+                                    .aspectRatio(3/4, contentMode: .fit)
+                                    .frame(width: geometry.size.width / 2 - 15)
+                                lookOverlay(for: "back")
                                     .aspectRatio(3/4, contentMode: .fit)
                                     .frame(width: geometry.size.width / 2 - 15)
                             }
@@ -196,6 +202,30 @@ struct MainView: View {
         .min { lhs, rhs in
             (lhs.saliencyRank ?? Int.max) < (rhs.saliencyRank ?? Int.max)
         }
+    }
+
+    /// What Holly sees, on top of the live picture.
+    private func lookOverlay(for camera: String) -> some View {
+        ZStack {
+            if let look = sessionCoordinator.look, look.camera == camera {
+                Color.black
+                    .overlay { Image(uiImage: look.image).resizable().scaledToFit() }
+                    .overlay(alignment: .bottomTrailing) {
+                        if look.zoom > 1 {
+                            Text("\(look.zoom.formatted(.number.precision(.fractionLength(0...1))))\u{00D7}")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.6), in: Capsule())
+                                .padding(8)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: sessionCoordinator.look)
     }
 
     private var dockKitStatusPanel: some View {

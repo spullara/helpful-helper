@@ -99,11 +99,28 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     @Published var currentFramingMode = "automatic"
     @Published var lastDockKitError: String?
     @Published var sessionToggleRequestedAt: Date?
+    /// The photo that Holly looks at, shown for a few seconds.
+    @Published private(set) var look: Look?
+
+    struct Look: Equatable {
+        let id = UUID()
+        let camera: String
+        let image: UIImage
+        let zoom: Double
+    }
     
     static let shared = CameraSessionCoordinator()
 
+    private static func logHeat() {
+        print("[Heat] \(Date()): \(ProcessInfo.processInfo.thermalState.rawValue) of 3")
+    }
+
     private override init() {
         super.init()
+        Self.logHeat()
+        NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { _ in
+            Self.logHeat()
+        }
         setupSession()
         monitorDockAccessories()
         startGimbalStandbyWatchdog()
@@ -1070,6 +1087,14 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         return data
     }
 
+    @MainActor
+    private func show(_ look: Look) {
+        self.look = look
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            if self?.look?.id == look.id { self?.look = nil }
+        }
+    }
+
     /// Takes a full-resolution photo and enlarges the part around the center point.
     /// The center is normalized from the top left. Uses the video frame if the photo fails.
     func capturePhoto(from camera: String, zoom: Double, center: CGPoint) async throws -> Data {
@@ -1098,8 +1123,10 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         // A larger image only makes the upload slower.
         let shrink = min(1, 2048 / max(image.extent.width, image.extent.height))
         image = image.transformed(by: CGAffineTransform(scaleX: shrink, y: shrink))
-        guard let result = imageContext.createCGImage(image, from: image.extent),
-              let data = UIImage(cgImage: result).jpegData(compressionQuality: 0.8) else { throw CameraSessionError.captureFailed }
+        guard let result = imageContext.createCGImage(image, from: image.extent) else { throw CameraSessionError.captureFailed }
+        let photo = UIImage(cgImage: result)
+        guard let data = photo.jpegData(compressionQuality: 0.8) else { throw CameraSessionError.captureFailed }
+        await show(Look(camera: camera, image: photo, zoom: scale))
         print("[Camera] Look \(camera): photo \(Int(full.width))x\(Int(full.height)), zoom \(scale), sent \(result.width)x\(result.height), \(data.count / 1024) KB")
         return data
     }
