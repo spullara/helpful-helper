@@ -741,7 +741,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             guard match.caseInsensitiveCompare(name) == .orderedSame else {
                 return "Not saved. This face is already saved as \(match). A name can be changed in Settings."
             }
-        } else if let saved, !isSamePerson || nameToConfirm != saved.name {
+        } else if let saved, !DBHelper.shared.getAssociatedEmbeddings(for: saved.id).isEmpty,
+                  !isSamePerson || nameToConfirm != saved.name {
             // The assistant can claim this without asking, so it counts only after this question.
             nameToConfirm = saved.name
             return "Not saved. \(saved.name) is already saved with a different face. Ask if they are that person. If not, ask for their full name."
