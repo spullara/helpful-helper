@@ -217,7 +217,7 @@ enum LiveSession {
             "moveDock",
             "Turns and tilts the dock, then holds that position until followPeople is called.",
             [
-                "panDegrees": ["type": "number", "description": "Positive turns right. Negative turns left."],
+                "panDegrees": ["type": "number", "description": "Positive turns right, clockwise seen from above. Negative turns left, counterclockwise."],
                 "tiltDegrees": ["type": "number", "description": "Positive tilts up. Negative tilts down."],
                 "mode": [
                     "type": "string",

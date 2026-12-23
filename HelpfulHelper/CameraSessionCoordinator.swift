@@ -367,13 +367,13 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         }
     }
 
-    /// Turns the dock and holds the new position. Positive pan is right, and positive tilt is up.
+    /// Turns the dock and holds the new position. Positive pan is right (clockwise from above), and positive tilt is up.
     @MainActor
     func moveDock(panDegrees: Double, tiltDegrees: Double, isRelative: Bool, degreesPerSecond: Double) async -> DockCommandResult {
         guard currentDockAccessory != nil else { return .noGimbal }
 
-        // DockKit pitch is negative when the dock tilts up.
-        let requested = Vector3D(x: -tiltDegrees * .pi / 180, y: panDegrees * .pi / 180, z: 0)
+        // DockKit pitch is negative when the dock tilts up, and yaw is negative when it turns clockwise from above.
+        let requested = Vector3D(x: -tiltDegrees * .pi / 180, y: -panDegrees * .pi / 180, z: 0)
         let wasHolding = isHoldingDockPosition
         isHoldingDockPosition = true
         var isLimited = false
