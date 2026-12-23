@@ -4,7 +4,6 @@ import Foundation
 final class VoiceMonitor {
     private let sampleRate = 24000.0
     private var windowStart = Date()
-    private var playbackEnd: Date?
     private var gaps: [TimeInterval] = []
     private var longestVoiceDelay: TimeInterval = 0
     private var longestMicrophoneDelay: TimeInterval = 0
@@ -13,7 +12,6 @@ final class VoiceMonitor {
     private var lastUserSpeech: Date?
 
     func start() {
-        playbackEnd = nil
         lastUserSpeech = nil
         resetWindow()
     }
@@ -22,7 +20,7 @@ final class VoiceMonitor {
         lastUserSpeech = Date()
     }
 
-    func voiceArrived(at arrival: Date, samples: Int) {
+    func voiceArrived(at arrival: Date, playbackEnd: Date?) {
         let now = Date()
         longestVoiceDelay = max(longestVoiceDelay, now.timeIntervalSince(arrival))
         if let playbackEnd {
@@ -34,7 +32,6 @@ final class VoiceMonitor {
             print("[Voice] Reply started \(seconds(now.timeIntervalSince(lastUserSpeech))) after the last user words")
             self.lastUserSpeech = nil
         }
-        playbackEnd = max(now, playbackEnd ?? now).addingTimeInterval(Double(samples) / sampleRate)
     }
 
     func microphoneArrived(at arrival: Date, samples: [Int16], isMuted: Bool) {

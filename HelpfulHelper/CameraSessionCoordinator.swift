@@ -54,6 +54,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var livePresenceTimer: Timer?
     private var livePresenceInFlight = false
     private var isDockCommandRunning = false
+    private var isWaitingForPerson = true
+    private var lastPersonSeenAt = Date.distantPast
     private var dockPosition: Vector3D?
     private var motionStatesTask: Task<Void, Never>?
     private var batteryStatesTask: Task<Void, Never>?
@@ -365,6 +367,23 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         dockState == .docked && !isHoldingDockPosition && !isDockCommandRunning
     }
 
+    private var hasTrackedPerson: Bool {
+        trackedSubjects.contains { subject in
+            if case .person = subject { return true }
+            return false
+        }
+    }
+
+    /// False only when the dock tracked a person and then lost them for a few seconds.
+    var shouldListen: Bool {
+        !isTrackingPeople || isWaitingForPerson || hasTrackedPerson || Date().timeIntervalSince(lastPersonSeenAt) < 3
+    }
+
+    /// Keeps the microphone open until the dock tracks a person again.
+    func listenUntilPersonIsSeen() {
+        isWaitingForPerson = true
+    }
+
     @MainActor
     func performGimbalAnimation(_ animationName: String) async -> DockCommandResult {
         guard let animation = Self.dockAccessoryAnimation(named: animationName) else {
@@ -482,6 +501,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
 
     @MainActor
     private func restoreTracking() async {
+        trackedSubjects = []
+        listenUntilPersonIsSeen()
         do {
             try await DockAccessoryManager.shared.setSystemTrackingEnabled(systemTracking)
         } catch {
@@ -569,6 +590,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         switch stateChange.state {
         case .docked:
             dockState = .docked
+            listenUntilPersonIsSeen()
             currentDockAccessory = stateChange.accessory
             accessoryName = stateChange.accessory.map { $0.identifier.debugDescription }
             firmwareVersion = stateChange.accessory?.firmwareVersion
@@ -867,7 +889,10 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private func processTrackingState(_ trackingState: DockAccessory.TrackingState) {
         lastTrackingUpdateAt = Date()
         gimbalStandbySuspected = false
+        let hadPerson = hasTrackedPerson
         trackedSubjects = trackingState.trackedSubjects
+        if hadPerson || hasTrackedPerson { lastPersonSeenAt = Date() }
+        if hasTrackedPerson { isWaitingForPerson = false }
         updateLiveConfidenceSamples(from: trackingState.trackedSubjects)
     }
     

@@ -85,6 +85,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         isStopRequested = false
         lastPresence = ""
         voiceMonitor.start()
+        cameraCoordinator.listenUntilPersonIsSeen()
         if !afterWakeWord { wakeAudio = [] }
 
         var request = URLRequest(url: LiveSession.url)
@@ -177,7 +178,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             sendWakeAudio(on: socket)
             sendPresence(on: socket)
         case .audio(let data):
-            voiceMonitor.voiceArrived(at: arrival, samples: data.count / 2)
+            voiceMonitor.voiceArrived(at: arrival, playbackEnd: audioManager?.playbackEnd)
             play(data)
         case .userTranscript:
             voiceMonitor.userSpoke()
@@ -293,11 +294,8 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             return
         }
 
-        // While the dock tracks people but nobody is in view, send silence to keep the stream continuous.
-        let isAudible = !cameraCoordinator.isTrackingPeople || cameraCoordinator.trackedSubjects.contains { subject in
-            if case .person = subject { return true }
-            return false
-        }
+        // When the person leaves, send silence to keep the stream continuous.
+        let isAudible = cameraCoordinator.shouldListen
         voiceMonitor.microphoneArrived(at: arrival, samples: samples, isMuted: !isAudible)
         send(LiveSession.audioEvent(pcmData(isAudible ? samples[...] : Array(repeating: 0, count: samples.count)[...])), on: websocket)
     }

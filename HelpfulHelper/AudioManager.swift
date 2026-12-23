@@ -34,6 +34,9 @@ class AudioManager {
         interleaved: true)!
     
     private var playbackConverter: PCMConverter?
+    /// When the scheduled voice audio runs out.
+    private(set) var playbackEnd: Date?
+    private let playbackBuffer: TimeInterval = 0.25
     private var wantsRecording = false
     private var isRecording = false
     private var isConnected = false
@@ -228,6 +231,7 @@ class AudioManager {
         converterNode.removeTap(onBus: 0)
         engine.stop()
         isRecording = false
+        playbackEnd = nil
         logActivity("Recording stopped")
     }
     
@@ -238,6 +242,12 @@ class AudioManager {
             playbackConverter = PCMConverter(from: processingFormat, to: hardwareOutputFormat)
         }
         
+        // Start behind a short silence, so that late network audio does not make a gap.
+        let now = Date()
+        let isEmpty = playbackEnd.map { $0 <= now } ?? true
+        let silence = isEmpty ? Int(playbackBuffer * processingFormat.sampleRate) : 0
+        let samples = [Int16](repeating: 0, count: silence) + samples
+
         guard let buffer = createBuffer(from: samples) else {
             logActivity("Failed to create buffer from samples")
             return
@@ -245,6 +255,7 @@ class AudioManager {
         
         guard let convertedBuffer = playbackConverter?.convert(buffer) else { return }
         playerNode.scheduleBuffer(convertedBuffer)
+        playbackEnd = max(now, playbackEnd ?? now).addingTimeInterval(Double(samples.count) / processingFormat.sampleRate)
     }
     
     private func createBuffer(from samples: [Int16]) -> AVAudioPCMBuffer? {
@@ -350,6 +361,7 @@ class AudioManager {
     }
 
     func clearPlaybackBuffers() {
+        playbackEnd = nil
         playerNode.stop()
         playerNode.reset()
         guard isRecording, engine.isRunning else { return }

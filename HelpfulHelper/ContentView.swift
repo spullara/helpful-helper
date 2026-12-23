@@ -39,14 +39,10 @@ struct MainView: View {
     // New state variables for face embedding collection
     @State private var faceEmbeddings: [[Float]] = []
     @State private var embeddingTimer: Timer?
-    @State private var averageFaceEmbedding: [Float]?
+    @State private var isCollectingFace = false
 
     private let knownFaces: KnownFaces
     @State private var hasAppeared = false
-    @State private var embeddingMatchLog: [(String, Float, UIImage?)] = []
-
-    // Add a new state variable for the probable user
-    @State private var probableUser: String = "Unknown"
 
     // Add these new properties
     @State private var backCameraFaceTimer: Timer?
@@ -273,7 +269,7 @@ struct MainView: View {
 
     private func startCollectingEmbeddings() {
         faceEmbeddings = []
-        embeddingTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+        embeddingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
             Task {
                 await collectFaceEmbedding()
             }
@@ -289,6 +285,9 @@ struct MainView: View {
     }
 
     private func collectFaceEmbedding() async {
+        guard !isCollectingFace else { return }
+        isCollectingFace = true
+        defer { isCollectingFace = false }
         do {
             let capturedImage = try await sessionCoordinator.captureFace()
 
@@ -301,10 +300,8 @@ struct MainView: View {
                 }
                 return false
             }) {
-                if let embedding = Self.biggestFace(in: faceIdentifier.findFaces(image: capturedImage)) {
-                    DispatchQueue.main.async {
-                        self.faceEmbeddings.append(embedding.embedding)
-                    }
+                if let embedding = await biggestFaceEmbedding(in: capturedImage) {
+                    faceEmbeddings.append(embedding)
                 }
             }
         } catch {
@@ -312,66 +309,35 @@ struct MainView: View {
         }
     }
 
+    /// Runs face recognition off the main thread, which must stay free for audio.
+    private func biggestFaceEmbedding(in image: UIImage) async -> [Float]? {
+        let faceIdentifier = faceIdentifier
+        return await Task.detached(priority: .utility) {
+            Self.biggestFace(in: faceIdentifier.findFaces(image: image))?.embedding
+        }.value
+    }
+
     private func calculateAverageFaceEmbedding() {
-        guard !faceEmbeddings.isEmpty else { return }
+        guard let averageEmbedding = averageEmbeddings(faceEmbeddings) else { return }
+        faceEmbeddings = []
 
-        averageFaceEmbedding = averageEmbeddings(faceEmbeddings)
-
-        // Use captureFace instead of getLatestFrame
-        Task {
+        Task.detached(priority: .utility) { [sessionCoordinator, knownFaces] in
             do {
-                let capturedFaceImage = try await sessionCoordinator.captureFace()
-                if let fileName = DBHelper.shared.saveFrameAsImage(capturedFaceImage),
-                   let averageEmbedding = averageFaceEmbedding {
-                    // Store the average embedding and filename in the database
-                    if let embeddingId = DBHelper.shared.storeFaceEmbedding(averageEmbedding, filename: fileName) {
-                        print("Stored average face embedding with ID: \(embeddingId)")
-
-                        // Add the new embedding to the EmbeddingIndex
-                        knownFaces.faces.add(vector: averageEmbedding, localIdentifier: fileName)
-                        print("Added new embedding to the index")
-                    }
-
-                    // Match the face to a user
-                    if let matchedUser = matchFaceToUser(averageEmbedding) {
-                        DispatchQueue.main.async {
-                            self.probableUser = matchedUser.name
-                        }
-                    }
-                }
+                let image = try await sessionCoordinator.captureFace()
+                guard let fileName = DBHelper.shared.saveFrameAsImage(image),
+                      let embeddingId = DBHelper.shared.storeFaceEmbedding(averageEmbedding, filename: fileName) else { return }
+                knownFaces.faces.add(vector: averageEmbedding, localIdentifier: fileName)
+                print("Stored average face embedding with ID: \(embeddingId)")
             } catch {
                 print("Error capturing face image: \(error)")
             }
         }
-
-        print("Average Face Embedding calculated and stored. Total embeddings: \(faceEmbeddings.count)")
     }
 
-    private func loadImage(for identifier: String) -> UIImage? {
-        let documentsDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let fileURL = documentsDirectory.appendingPathComponent(identifier)
-        return UIImage(contentsOfFile: fileURL.path)
-    }
-
-    private static func biggestFace(in faces: [(bbox: CGRect, embedding: [Float], aligned: CGImage)]) -> (bbox: CGRect, embedding: [Float], aligned: CGImage)? {
+    private nonisolated static func biggestFace(in faces: [(bbox: CGRect, embedding: [Float], aligned: CGImage)]) -> (bbox: CGRect, embedding: [Float], aligned: CGImage)? {
         faces.max { lhs, rhs in
             lhs.bbox.width * lhs.bbox.height < rhs.bbox.width * rhs.bbox.height
         }
-    }
-
-    // Add a function to match a face to a user name
-    private func matchFaceToUser(_ faceEmbedding: [Float]) -> (name: String, similarity: Double)? {
-        if let (matchedUser, similarity) = DBHelper.shared.findBestMatchingUser(for: faceEmbedding) {
-            print("Matched face to user: \(matchedUser.name), similarity: \(similarity)")
-            DispatchQueue.main.async {
-                self.probableUser = matchedUser.name
-            }
-            return (name: matchedUser.name, similarity: similarity)
-        }
-        DispatchQueue.main.async {
-            self.probableUser = "Unknown"
-        }
-        return nil
     }
 
     // Add this new function to start the back camera face detection
@@ -383,26 +349,17 @@ struct MainView: View {
         }
     }
 
-    // Add this new function to find faces in the back camera image
     private func findBackCameraFace() async {
         do {
             let capturedImage = try await sessionCoordinator.captureImage(from: "back")
-            if let image = UIImage(data: capturedImage),
-               let embedding = Self.biggestFace(in: faceIdentifier.findFaces(image: image)) {
-                if let matchedUser = matchFaceToUser(embedding.embedding) {
-                    DispatchQueue.main.async {
-                        self.bestMatchName = matchedUser.name
-                    }
-                } else {
-                    DispatchQueue.main.async {
-                        self.bestMatchName = "Unknown face"
-                    }
-                }
-            } else {
-                DispatchQueue.main.async {
-                    self.bestMatchName = "No face detected"
-                }
+            guard let image = UIImage(data: capturedImage), let embedding = await biggestFaceEmbedding(in: image) else {
+                bestMatchName = "No face detected"
+                return
             }
+            let match = await Task.detached(priority: .utility) {
+                DBHelper.shared.findBestMatchingUser(for: embedding)
+            }.value
+            bestMatchName = match?.0.name ?? "Unknown face"
         } catch {
             print("Error capturing back camera image: \(error)")
         }
