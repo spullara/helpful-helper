@@ -230,13 +230,20 @@ struct MainView: View {
 
     private var dockKitStatusPanel: some View {
         let (text, symbol, color) = dockStatus
-        return Label(text, systemImage: symbol)
-            .font(.headline)
-            .foregroundStyle(color)
-            .contentTransition(.opacity)
-            .animation(.easeInOut(duration: 0.25), value: text)
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
+        let isFollowing = Binding(
+            get: { sessionCoordinator.isFollowingEnabled },
+            set: { isOn in Task { await sessionCoordinator.setFollowing(isOn) } }
+        )
+        return Toggle(isOn: isFollowing) {
+            Label(text, systemImage: symbol)
+                .font(.headline)
+                .foregroundStyle(color)
+                .contentTransition(.opacity)
+                .animation(.easeInOut(duration: 0.25), value: text)
+        }
+            .accessibilityHint("Turns following on or off")
+            .padding(.horizontal)
+            .padding(.vertical, 10)
             .background(Color.gray.opacity(0.1))
             .cornerRadius(12)
             .padding(.horizontal)
@@ -248,6 +255,7 @@ struct MainView: View {
         case .looking: return ("Looking for you", "viewfinder", .orange)
         case .turning: return ("Not following: turning", "arrow.triangle.2.circlepath", .blue)
         case .holding: return ("Not following: holding still", "pause.circle.fill", .blue)
+        case .off: return ("Following is off", "person.slash.fill", .secondary)
         case .notResponding: return ("Not following: no response", "exclamationmark.triangle.fill", .red)
         case .disconnected: return ("Dock disconnected", "xmark.circle.fill", .red)
         }

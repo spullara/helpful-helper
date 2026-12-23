@@ -23,6 +23,7 @@ enum DockActivity {
     case disconnected
     case turning
     case holding
+    case off
     case following
     case looking
     case notResponding
@@ -77,6 +78,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var dockBattery: String?
     /// True after a requested turn, until someone asks the dock to follow people again.
     @Published private(set) var isHoldingDockPosition = false
+    /// The person can turn following off. The app keeps this choice.
+    @Published private(set) var isFollowingEnabled = UserDefaults.standard.object(forKey: "isFollowingEnabled") as? Bool ?? true
     private var lastLiveFaceDetectedAt: Date?
     private var lastTop3LogAt: Date?
     private var didLogOrientation = false
@@ -434,9 +437,9 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         Task {
             do {
                 // Disable system tracking since we're doing manual tracking
-                try await DockAccessoryManager.shared.setSystemTrackingEnabled(systemTracking)
+                try await DockAccessoryManager.shared.setSystemTrackingEnabled(isFollowingEnabled)
                 await updateSystemTrackingState()
-                print("System tracking \(systemTracking ? "enabled" : "disabled")")
+                print("System tracking \(isFollowingEnabled ? "enabled" : "disabled")")
                 
                 for await stateChange in try DockAccessoryManager.shared.accessoryStateChanges {
                     await updateDockState(from: stateChange)
@@ -508,6 +511,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         if dockState != .docked { return .disconnected }
         if isDockCommandRunning { return .turning }
         if isHoldingDockPosition { return .holding }
+        if !isFollowingEnabled { return .off }
         if gimbalStandbySuspected { return .notResponding }
         return hasTrackedPerson ? .following : .looking
     }
@@ -528,6 +532,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         case .disconnected: return "The dock is disconnected."
         case .turning: activity = "is turning"
         case .holding: activity = "holds its position and does not follow people"
+        case .off: activity = "does not follow people, because a person turned following off"
         case .following: activity = "follows a person"
         case .looking: activity = "looks for a person to follow, but sees nobody"
         case .notResponding: activity = "should follow people, but does not respond"
@@ -539,7 +544,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     }
 
     var isTrackingPeople: Bool {
-        dockState == .docked && !isHoldingDockPosition && !isDockCommandRunning
+        dockState == .docked && isFollowingEnabled && !isHoldingDockPosition && !isDockCommandRunning
     }
 
     private var hasTrackedPerson: Bool {
@@ -641,6 +646,16 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     }
 
     @MainActor
+    func setFollowing(_ isEnabled: Bool) async {
+        isFollowingEnabled = isEnabled
+        UserDefaults.standard.set(isEnabled, forKey: "isFollowingEnabled")
+        if isEnabled { isHoldingDockPosition = false }
+        // A running command restores tracking when it ends.
+        if !isDockCommandRunning { await restoreTracking() }
+    }
+
+    /// Ends the hold after a movement. The dock follows people only if the person allows it.
+    @MainActor
     func followPeople() async {
         guard isHoldingDockPosition else { return }
         isHoldingDockPosition = false
@@ -723,7 +738,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         trackedSubjects = []
         listenUntilPersonIsSeen()
         do {
-            try await DockAccessoryManager.shared.setSystemTrackingEnabled(systemTracking)
+            try await DockAccessoryManager.shared.setSystemTrackingEnabled(isFollowingEnabled)
         } catch {
             print("[DockKit] Could not restore tracking: \(error)")
         }

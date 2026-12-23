@@ -24,7 +24,7 @@ class ToolHandler {
             case "moveDock":
                 return try await moveDock(arguments)
             case "followPeople":
-                await cameraCoordinator.followPeople()
+                await cameraCoordinator.setFollowing(true)
                 return await dockReport()
             case "dockStatus":
                 return await dockReport()
