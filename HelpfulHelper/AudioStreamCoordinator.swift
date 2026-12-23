@@ -341,6 +341,18 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
 
     @objc private func enteredBackground() {
         isInForeground = false
+        if isSessionActive {
+            // Allow time to close the session, so that it does not stay open and billed.
+            var task = UIBackgroundTaskIdentifier.invalid
+            let finish = {
+                guard task != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(task)
+                task = .invalid
+            }
+            task = UIApplication.shared.beginBackgroundTask(expirationHandler: finish)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: finish)
+            endSession()
+        }
         updateListening()
     }
 

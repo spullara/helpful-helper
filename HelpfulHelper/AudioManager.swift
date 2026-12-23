@@ -7,6 +7,18 @@
 
 import AVFAudio
 
+enum AudioManagerError: LocalizedError {
+    case hardwareUnavailable
+    case playerFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .hardwareUnavailable: return "Audio hardware is not available"
+        case .playerFailed(let reason): return "Player did not start: \(reason)"
+        }
+    }
+}
+
 class AudioManager {
     private let engine: AVAudioEngine
     private let playerNode: AVAudioPlayerNode
@@ -112,19 +124,22 @@ class AudioManager {
     
     private func connectNodes() throws {
         print("Connecting nodes...")
-        // Disconnect any existing connections
-        engine.disconnectNodeInput(mixerNode)
-        engine.disconnectNodeInput(converterNode)
-        engine.disconnectNodeInput(engine.mainMixerNode)
-        
+        isConnected = false
+
         // Get the hardware formats
         let hardwareInputFormat = inputNode.inputFormat(forBus: 0)
         let hardwareOutputFormat = engine.outputNode.outputFormat(forBus: 0)
 
-        if hardwareInputFormat.channelCount < 1  || hardwareInputFormat.sampleRate == 0 {
-            print("Error: Input format must be valid.")
+        guard hardwareInputFormat.channelCount > 0, hardwareInputFormat.sampleRate > 0,
+              hardwareOutputFormat.channelCount > 0, hardwareOutputFormat.sampleRate > 0 else {
+            print("Audio hardware is not available yet.")
             return
         }
+
+        // Disconnect any existing connections
+        engine.disconnectNodeInput(mixerNode)
+        engine.disconnectNodeInput(converterNode)
+        engine.disconnectNodeInput(engine.mainMixerNode)
         
         // Enable voice processing
         try? inputNode.setVoiceProcessingEnabled(true)
@@ -166,7 +181,7 @@ class AudioManager {
     }
 
     private func beginRecording() throws {
-        guard isConnected else { return }
+        guard isConnected else { throw AudioManagerError.hardwareUnavailable }
 
         logActivity("Starting recording...")
         
@@ -191,7 +206,12 @@ class AudioManager {
             converterNode.removeTap(onBus: 0)
             throw error
         }
-        playerNode.play()
+        if let reason = PlayerNodeStarter.start(playerNode) {
+            converterNode.removeTap(onBus: 0)
+            engine.stop()
+            isConnected = false
+            throw AudioManagerError.playerFailed(reason)
+        }
         isRecording = true
         logActivity("Recording started")
     }
@@ -295,8 +315,13 @@ class AudioManager {
 
     private func reconnect() {
         if isRecording && engine.isRunning { return }
+        restart()
+    }
+
+    private func restart() {
         endRecording()
-        try? connectNodes()
+        // The next start connects the nodes with the current hardware format.
+        isConnected = false
         if wantsRecording { startRecording() }
     }
     
@@ -327,14 +352,10 @@ class AudioManager {
     func clearPlaybackBuffers() {
         playerNode.stop()
         playerNode.reset()
-        print("Playback buffers cleared")
-        
-        // Restart the playerNode
-        if engine.isRunning {
-            playerNode.play()
-            print("PlayerNode restarted")
-        } else {
-            print("Engine is not running, playerNode not restarted")
+        guard isRecording, engine.isRunning else { return }
+        if let reason = PlayerNodeStarter.start(playerNode) {
+            logActivity("Playback failed to restart: \(reason)")
+            restart()
         }
     }
 
