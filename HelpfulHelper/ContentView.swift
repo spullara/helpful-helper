@@ -69,15 +69,14 @@ struct MainView: View {
     var body: some View {
         GeometryReader { geometry in
             VStack {
-                HStack {
-                    Button(action: toggleSession) {
-                        Text(audioCoordinator.isSessionActive ? "Sleep" : "Wake")
-                            .font(.headline)
-                            .padding()
-                            .background(audioCoordinator.isSessionActive ? Color.red : Color.green)
-                            .foregroundColor(.white)
-                            .cornerRadius(10)
-                    }
+                Button(action: toggleSession) {
+                    Text(audioCoordinator.isSessionActive ? "Sleep" : "Wake")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(audioCoordinator.isSessionActive ? Color.red : Color.green)
+                        .foregroundColor(.white)
+                        .cornerRadius(8)
                 }
 
                 if let problem = audioCoordinator.wakeWordProblem {
@@ -205,10 +204,10 @@ struct MainView: View {
                     .background(Color.gray.opacity(0.1))
                     .cornerRadius(12)
             }
-            .padding()
-
+            .padding([.horizontal, .bottom])
+            .padding(.top, 4)
         }
-        .padding()
+        .padding([.horizontal, .bottom])
         .onReceive(audioCoordinator.$latestTranscript) { newTranscript in
             if !newTranscript.isEmpty {
                 transcripts.append(newTranscript)
