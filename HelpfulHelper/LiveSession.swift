@@ -164,7 +164,7 @@ enum LiveSession {
         - Cameras: look through the front camera, the back camera, or both, zoom in on a detail, and describe or read what is there.
         - Web search: find current information.
         - Faces: remember the face and the name of the person in front of you, after they say their own name. Rename a saved person when their name is wrong or changed.
-        - Movement: turn the dock left or right, tilt it up or down, or center it, by any amount and at any speed. The dock holds its position until you make it follow people again.
+        - Movement: turn the dock left or right, tilt it up or down, or center it, by any amount and at any speed. The dock holds its position until you make it follow people again. You can turn following on and off.
         - Gestures: move the dock to nod yes, shake no, wake up, or do a kapow flourish.
         - Stop listening: "Bye, Holly" is the command that ends the conversation. "Hey, Holly" wakes you again. If someone asks how to stop you or wake you, tell them these commands.
 
@@ -172,6 +172,7 @@ enum LiveSession {
         - The answer depends on what you can see, or on current information.
         - An unknown person says their own name, or someone asks you to remember them. Do not save a name that a person says for someone else. That person must say it.
         - Someone says that a saved name is wrong, or asks you to rename a person.
+        - Someone asks you to start or stop following or tracking them.
         - Someone asks you to move, turn, look in a direction, look around, or look back at them. Do exactly what they ask, including several moves in order.
         - Someone asks for a gesture, or a gesture adds clear value. Use gestures sparingly.
         - Someone says "Bye, Holly", or asks you to stop listening or go to sleep. Always delegate this, because a goodbye alone does not stop the listening. Say a goodbye of a few words. If they only say "stop" or "wait", stop speaking but keep listening.
@@ -202,7 +203,7 @@ enum LiveSession {
         - Call moveDock and followPeople directly. They return the position, so do not call dockStatus before or after them.
         - Use dockStatus only when the user asks where the device points or whether it follows them, or says that a movement was wrong. Then correct it with moveDock or followPeople.
         - To undo the movements of a request, or to return to where the device was, use moveDock in absolute mode with the position at the start of that request.
-        - Use followPeople when the user wants the device to look at them or follow them again.
+        - Use followPeople with isOn true when the user wants the device to look at them or follow them again. Use it with isOn false when the user asks to stop following, stop tracking, or stay still.
         - Use stopListening when the user says "Bye, Holly", or asks the assistant to stop listening or go to sleep. Do not use it when the user says goodbye to another person.
 
         When the work is complete, always finish with a message that says what happened, also after movements and gestures. The assistant says it aloud.
@@ -262,7 +263,11 @@ enum LiveSession {
             ]
         ),
         function("dockStatus", "Tells whether the dock is connected, turning, holding its position, or following people, and its pan and tilt from the center.", [:]),
-        function("followPeople", "Makes the dock look at people and follow them again.", [:]),
+        function(
+            "followPeople",
+            "Turns following on or off. When it is on, the dock looks at people and follows them. When it is off, the dock stays still until someone turns it on again.",
+            ["isOn": ["type": "boolean"]]
+        ),
         function(stopListening, "Ends the conversation. The assistant stops listening until someone wakes it again.", [:])
     ]
 

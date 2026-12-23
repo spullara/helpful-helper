@@ -27,7 +27,8 @@ struct LiveE2E {
              context: "In view of the front camera: Jane. In view of the back camera: nobody. The dock follows a person. Position: pan 0, tilt 14 degrees."),
         Step(say: "Holly, turn right ninety degrees.", tool: "moveDock corrected", expected: []),
         Step(say: "Holly, turn left ninety degrees, then tilt up a bit.", tool: "moveDock", expected: []),
-        Step(say: "Holly, look back at me.", tool: "followPeople", expected: []),
+        Step(say: "Holly, look back at me.", tool: "followPeople on", expected: []),
+        Step(say: "Holly, turn tracking off.", tool: "followPeople off", expected: []),
         Step(say: "", tool: nil, expected: ["bye", "sleep", "night", "later", "quiet", "rest"], event: LiveSession.idleEvent),
         Step(say: "Bye, Holly.", tool: "stopListening", expected: [])
     ]
@@ -152,6 +153,9 @@ final class Runner {
                 if call.name == "moveDock", let pan = arguments?["panDegrees"] as? Double,
                    pan == (arguments?["mode"] as? String == "relative" ? 60 : 90), calls.filter({ $0 == "moveDock" }).count > 1 {
                     calls.append("moveDock corrected")
+                }
+                if call.name == "followPeople" {
+                    calls.append(arguments?["isOn"] as? Bool == true ? "followPeople on" : "followPeople off")
                 }
                 if call.name == "renamePerson" {
                     calls.append("renamePerson \(arguments?["currentName"] ?? "") to \(arguments?["newName"] ?? "")")

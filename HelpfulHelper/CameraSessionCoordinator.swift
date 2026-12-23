@@ -512,8 +512,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     var dockActivity: DockActivity {
         if dockState != .docked { return .disconnected }
         if isDockCommandRunning { return .turning }
-        if isHoldingDockPosition { return .holding }
         if !isFollowingEnabled { return .off }
+        if isHoldingDockPosition { return .holding }
         if gimbalStandbySuspected { return .notResponding }
         return hasTrackedPerson ? .following : .looking
     }

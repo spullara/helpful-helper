@@ -29,7 +29,8 @@ class ToolHandler {
             case "moveDock":
                 return try await moveDock(arguments)
             case "followPeople":
-                await cameraCoordinator.setFollowing(true)
+                guard let isOn = arguments["isOn"] as? Bool else { throw ToolHandlerError.missingArgument("isOn") }
+                await cameraCoordinator.setFollowing(isOn)
                 return await dockReport()
             case "dockStatus":
                 return await dockReport()
