@@ -70,7 +70,7 @@ struct MainView: View {
         GeometryReader { geometry in
             VStack {
                 Button(action: toggleSession) {
-                    Text(audioCoordinator.isSessionActive ? "Sleep" : "Wake")
+                    Text(audioCoordinator.isSessionActive ? "Stop" : "Listen")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
