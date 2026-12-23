@@ -87,12 +87,12 @@ class ToolHandler {
         guard let pan = arguments["panDegrees"] as? Double, let tilt = arguments["tiltDegrees"] as? Double else {
             throw ToolHandlerError.missingArgument("panDegrees or tiltDegrees")
         }
-        let speeds = ["slow": 20.0, "normal": 60.0, "fast": 120.0]
+        let speeds = ["slow": 15.0, "normal": 30.0, "fast": 60.0]
         return describe(await cameraCoordinator.moveDock(
             panDegrees: pan,
             tiltDegrees: tilt,
             isRelative: try requiredString("mode", in: arguments) == "relative",
-            degreesPerSecond: speeds[try requiredString("speed", in: arguments)] ?? 60
+            degreesPerSecond: speeds[try requiredString("speed", in: arguments)] ?? 30
         ))
     }
 

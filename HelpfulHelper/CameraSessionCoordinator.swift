@@ -328,7 +328,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                         motionStatesTask = nil
                         batteryStatesTask?.cancel()
                         batteryStatesTask = nil
-                        print("Dock accessory disconnected at \(Date()); moving \(isDockCommandRunning), holding \(isHoldingDockPosition), battery \(dockBattery ?? "unknown")")
+                        print("Dock accessory disconnected at \(Date()); position \(String(describing: dockPosition)), moving \(isDockCommandRunning), holding \(isHoldingDockPosition), battery \(dockBattery ?? "unknown")")
                         dockPosition = nil
                         dockBattery = nil
                         await followPeople()
@@ -397,9 +397,11 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             let maximumSpeed = min(limits?.pitch?.maximumSpeed ?? .infinity, limits?.yaw?.maximumSpeed ?? .infinity)
             let requestedSpeed = degreesPerSecond * .pi / 180
             let speed = maximumSpeed > 0 ? min(requestedSpeed, maximumSpeed) : requestedSpeed
+            let duration = max(0.5, distance / speed)
+            print("[DockKit] Turn starts at \(Date()): from \(String(describing: position)), pitch \(pitch), yaw \(yaw), \(duration)s, yaw limit \(String(describing: limits?.yaw)), pitch limit \(String(describing: limits?.pitch))")
             return try await accessory.setOrientation(
                 Vector3D(x: pitch, y: yaw, z: 0),
-                duration: .seconds(max(0.5, distance / speed)),
+                duration: .seconds(duration),
                 relative: isRelative
             )
         }
@@ -454,7 +456,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 try await Task.sleep(for: .seconds(1))
                 progress = try await start(accessory)
             }
-            let deadline = Date().addingTimeInterval(15)
+            let deadline = Date().addingTimeInterval(30)
             while !progress.isFinished && !progress.isCancelled && Date() < deadline && currentDockAccessory != nil {
                 try await Task.sleep(for: .milliseconds(100))
             }
