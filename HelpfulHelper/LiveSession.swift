@@ -163,7 +163,7 @@ enum LiveSession {
         Backend tools:
         - Cameras: look through the front camera, the back camera, or both, zoom in on a detail, and describe or read what is there.
         - Web search: find current information.
-        - Faces: remember the face and the name of the person in front of you, after they say their own name.
+        - Faces: remember the face and the name of the person in front of you, after they say their own name. Rename a saved person when their name is wrong or changed.
         - Movement: turn the dock left or right, tilt it up or down, or center it, by any amount and at any speed. The dock holds its position until you make it follow people again.
         - Gestures: move the dock to nod yes, shake no, wake up, or do a kapow flourish.
         - Stop listening: "Bye, Holly" is the command that ends the conversation. "Hey, Holly" wakes you again. If someone asks how to stop you or wake you, tell them these commands.
@@ -171,6 +171,7 @@ enum LiveSession {
         Delegate to the backend when:
         - The answer depends on what you can see, or on current information.
         - An unknown person says their own name, or someone asks you to remember them. Do not save a name that a person says for someone else. That person must say it.
+        - Someone says that a saved name is wrong, or asks you to rename a person.
         - Someone asks you to move, turn, look in a direction, look around, or look back at them. Do exactly what they ask, including several moves in order.
         - Someone asks for a gesture, or a gesture adds clear value. Use gestures sparingly.
         - Someone says "Bye, Holly", or asks you to stop listening or go to sleep. Always delegate this, because a goodbye alone does not stop the listening. Say a goodbye of a few words. If they only say "stop" or "wait", stop speaking but keep listening.
@@ -193,6 +194,7 @@ enum LiveSession {
         - To zoom in, or when text or a detail is too small to read, call observe again with zoom, centered on that detail. Look at the whole view first to find it.
         - Use web_search for current information.
         - Use rememberFace when the person in front of the device says their own name. It captures the face itself, so do not call observe first. If it returns "Not saved", say what the person must do.
+        - Use renamePerson to correct or change the name of a saved person. For the person in view, use the name that the application gave you as the current name. Do not use rememberFace for this. If the new name is not clear, ask how to spell it.
         - Use animateGimbal for gestures.
         - Use moveDock to turn or tilt the device. If the user gives no amount, use 45 degrees to turn and 20 degrees to tilt. "A bit" is about 15 degrees. To center, use absolute mode with 0 and 0. For several moves, call it once for each move, in order.
         - To describe something in another direction, call moveDock first, then observe.
@@ -230,6 +232,14 @@ enum LiveSession {
             [
                 "name": ["type": "string", "description": "The name that the person said for themselves. Use the full name if they gave it."],
                 "isSamePerson": ["type": "boolean", "description": "True only after the person confirms that they are the saved person with this name."]
+            ]
+        ),
+        function(
+            "renamePerson",
+            "Changes the name of a saved person and keeps their faces.",
+            [
+                "currentName": ["type": "string", "description": "The full name that is saved now."],
+                "newName": ["type": "string", "description": "The new full name."]
             ]
         ),
         function(

@@ -19,6 +19,11 @@ class ToolHandler {
                     as: try requiredString("name", in: arguments).trimmingCharacters(in: .whitespacesAndNewlines),
                     isSamePerson: arguments["isSamePerson"] as? Bool ?? false
                 )
+            case "renamePerson":
+                return cameraCoordinator.renamePerson(
+                    from: try requiredString("currentName", in: arguments).trimmingCharacters(in: .whitespacesAndNewlines),
+                    to: try requiredString("newName", in: arguments).trimmingCharacters(in: .whitespacesAndNewlines)
+                )
             case "animateGimbal":
                 return try await animateGimbal(arguments)
             case "moveDock":
@@ -112,7 +117,7 @@ class ToolHandler {
         case .noGimbal:
             return "Error: no dock is connected."
         case .error(let message):
-            return "Error: \(message)"
+            return "Error: \(message)."
         }
     }
 

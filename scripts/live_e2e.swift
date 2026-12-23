@@ -18,6 +18,7 @@ struct LiveE2E {
         Step(say: "My name is Jane.", tool: "rememberFace", expected: ["jane"]),
         Step(say: "Holly, what is my name?", tool: nil, expected: ["jane"],
              context: "In view of the front camera: Jane. In view of the back camera: nobody. The main person is looking at you."),
+        Step(say: "Holly, my name is wrong. Please rename me to Jane Miller.", tool: "renamePerson Jane to Jane Miller", expected: ["miller"]),
         Step(say: "Holly, what number is written on the sign in front of you?", tool: "observe", expected: ["42", "forty-two", "forty two"]),
         Step(say: "Holly, zoom in on the sign with the back camera and read it again.", tool: "observe zoomed", expected: ["42", "forty-two", "forty two"]),
         Step(say: "Holly, please nod yes.", tool: "animateGimbal", expected: []),
@@ -152,6 +153,9 @@ final class Runner {
                    pan == (arguments?["mode"] as? String == "relative" ? 60 : 90), calls.filter({ $0 == "moveDock" }).count > 1 {
                     calls.append("moveDock corrected")
                 }
+                if call.name == "renamePerson" {
+                    calls.append("renamePerson \(arguments?["currentName"] ?? "") to \(arguments?["newName"] ?? "")")
+                }
                 if let zoom = arguments?["zoom"] as? Double, zoom > 1 { calls.append("\(call.name) zoomed") }
                 if call.arguments.contains("\"both\"") { calls.append("\(call.name) both") }
                 mark("\(call.name) starts")
@@ -217,9 +221,10 @@ final class Runner {
 
     private static func output(for call: LiveSession.FunctionCall) -> Any {
         if call.name == "rememberFace" { return "Saved. This person is Jane." }
+        if call.name == "renamePerson" { return "Renamed. Jane is now Jane Miller." }
         if call.name == "moveDock", call.arguments.contains("\"panDegrees\":90") {
             // The first turn stops early.
-            return "Error: The dock stopped 60 degrees before the requested position. Before this movement: The dock follows a person. Position: pan 0, tilt 14 degrees. At the start of this request: The dock follows a person. Position: pan 0, tilt 14 degrees. Now: The dock holds its position and does not follow people. Position: pan 30, tilt 14 degrees."
+            return "Error: The dock stopped 60 degrees before the requested position. Call moveDock once more for the missing part. Before this movement: The dock follows a person. Position: pan 0, tilt 14 degrees. At the start of this request: The dock follows a person. Position: pan 0, tilt 14 degrees. Now: The dock holds its position and does not follow people. Position: pan 30, tilt 14 degrees."
         }
         if call.name == "moveDock" { return "Movement completed." }
         guard call.name == "observe" else { return "Success." }

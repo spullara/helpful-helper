@@ -72,6 +72,8 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var isWaitingForPerson = true
     private var lastPersonSeenAt = Date.distantPast
     private var dockPosition: Vector3D?
+    /// Where the last turn should have ended.
+    private var dockTarget: Vector3D?
     private var loggedDockPosition: (position: Vector3D, time: Date)?
     private var motionStatesTask: Task<Void, Never>?
     private var batteryStatesTask: Task<Void, Never>?
@@ -589,9 +591,15 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         var result = await runDockCommand("move pan \(panDegrees) tilt \(tiltDegrees) relative \(isRelative)") { [weak self] accessory in
             let limits = try? accessory.limits
             let position = self?.dockPosition
-            let pitch = Self.limited(requested.x, by: limits?.pitch, from: position?.x, isRelative: isRelative)
-            let yaw = Self.limited(requested.y, by: limits?.yaw, from: position?.y, isRelative: isRelative)
-            isLimited = abs(pitch - requested.x) > 0.02 || abs(yaw - requested.y) > 0.02
+            var request = requested
+            if isRelative, wasHolding, let position, let last = self?.dockTarget,
+               max(abs(last.x - position.x), abs(last.y - position.y)) < 3 * .pi / 180 {
+                // Start from the last target, or small errors add up over many turns.
+                request = Vector3D(x: requested.x + last.x - position.x, y: requested.y + last.y - position.y, z: 0)
+            }
+            let pitch = Self.limited(request.x, by: limits?.pitch, from: position?.x, isRelative: isRelative)
+            let yaw = Self.limited(request.y, by: limits?.yaw, from: position?.y, isRelative: isRelative)
+            isLimited = abs(pitch - request.x) > 0.02 || abs(yaw - request.y) > 0.02
 
             if !isRelative {
                 target = Vector3D(x: pitch, y: yaw, z: 0)
@@ -614,19 +622,25 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             )
         }
 
-        // The dock can stop early and still report success, mostly on the first turn after it followed people.
+        // Check the real position and correct it. The dock can stop early and still report success.
+        // Its position has steps of about 1.2 degrees, so a smaller error is not possible.
+        dockTarget = target
         var corrections = 0
+        var lastMissing = Double.infinity
         while case .success = result, isHoldingDockPosition, let target, let position = dockPosition {
             let pitch = target.x - position.x
-            let yaw = (target.y - position.y).remainder(dividingBy: 2 * .pi)
+            let yaw = target.y - position.y
             let missing = max(abs(pitch), abs(yaw))
-            guard missing > 5 * .pi / 180 else { break }
-            guard corrections < 2 else {
-                result = .error("The dock stopped \(Int(missing * 180 / .pi)) degrees before the requested position")
+            print("[DockKit] Turn is \(String(format: "%.1f", missing * 180 / .pi)) degrees off after \(corrections) corrections")
+            guard missing > 1 * .pi / 180 else { break }
+            guard corrections < 4, missing < lastMissing else {
+                if missing > 3 * .pi / 180 {
+                    result = .error("The dock stopped \(Int(missing * 180 / .pi)) degrees before the requested position. Call moveDock once more for the missing part")
+                }
                 break
             }
             corrections += 1
-            print("[DockKit] Turn stopped early at \(position), missing pitch \(pitch), yaw \(yaw)")
+            lastMissing = missing
             result = await runDockCommand("rest of the turn") { accessory in
                 try await accessory.setOrientation(
                     Vector3D(x: pitch, y: yaw, z: 0),
@@ -941,7 +955,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         let saved = DBHelper.shared.getUserByName(name)
         if let match = identify(embedding).name {
             guard match.caseInsensitiveCompare(name) == .orderedSame else {
-                return "Not saved. This face is already saved as \(match). A name can be changed in Settings."
+                return "Not saved. This face is already saved as \(match). If the saved name is wrong, use renamePerson."
             }
         } else if let saved, !DBHelper.shared.getAssociatedEmbeddings(for: saved.id).isEmpty,
                   !isSamePerson || nameToConfirm != saved.name {
@@ -957,6 +971,27 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         knownFaces?.reloadUsers()
         print("[Faces] Saved a face for \(name)")
         return "Saved. This person is \(name)."
+    }
+
+    /// Changes the name of a saved person and keeps their faces.
+    func renamePerson(from currentName: String, to newName: String) -> String {
+        guard let person = DBHelper.shared.getUserByName(currentName) else {
+            let words = currentName.lowercased().split(separator: " ")
+            let similar = Set(DBHelper.shared.getAllUsers().map(\.name).filter { name in
+                name.lowercased().split(separator: " ").contains { words.contains($0) }
+            }).sorted().prefix(8)
+            return "Not renamed. Nobody is saved as \(currentName)."
+                + (similar.isEmpty ? "" : " Similar names: \(similar.joined(separator: ", ")). Ask which person they mean.")
+        }
+        if let other = DBHelper.shared.getUserByName(newName), other.name.caseInsensitiveCompare(person.name) != .orderedSame {
+            return "Not renamed. \(other.name) is already another saved person. Ask for a different or full name."
+        }
+        guard DBHelper.shared.renameUsers(from: person.name, to: newName) else {
+            return "Not renamed. The device could not save the name."
+        }
+        knownFaces?.reloadUsers()
+        print("[Faces] Renamed \(person.name) to \(newName)")
+        return "Renamed. \(person.name) is now \(newName)."
     }
 
     private func tickLivePresence() {

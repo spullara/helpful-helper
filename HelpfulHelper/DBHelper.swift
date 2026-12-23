@@ -113,7 +113,7 @@ class DBHelper {
         if isCSVImported() {
             print("CSV already imported, skipping")
         } else {
-            _ = importPeopleFromCSV()
+            importPeopleFromCSV()
         }
     }
     
@@ -361,6 +361,19 @@ class DBHelper {
         sqlite3_finalize(statement)
     }
     
+    /// Renames every entry with the name, because the app treats them as one person.
+    func renameUsers(from oldName: String, to newName: String) -> Bool {
+        lock.withLock {
+            let query = "UPDATE users SET name = ? WHERE name = ? COLLATE NOCASE"
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else { return false }
+            sqlite3_bind_text(statement, 1, (newName as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(statement, 2, (oldName as NSString).utf8String, -1, nil)
+            return sqlite3_step(statement) == SQLITE_DONE && sqlite3_changes(db) > 0
+        }
+    }
+
     func unassociateUserFromEmbeddings(userId: Int64) {
         print("Unassociating user from embeddings")
         let query = "DELETE FROM user_interactions WHERE user_id = ?"
@@ -598,8 +611,7 @@ class DBHelper {
         return usersWithAverageEmbeddings
     }
 
-    @discardableResult
-    private func importPeopleFromCSV() -> Int {
+    private func importPeopleFromCSV() {
         print("Importing people from CSV...")
 
         let faces = Faces()
@@ -607,7 +619,7 @@ class DBHelper {
         guard let csvPath = Bundle.main.path(forResource: "people", ofType: "csv"),
               let csvString = try? String(contentsOfFile: csvPath, encoding: .utf8) else {
             print("Failed to load people.csv")
-            return 1
+            return
         }
         
         let rows = csvString.components(separatedBy: .newlines)
@@ -670,14 +682,9 @@ class DBHelper {
             sqlite3_exec(db, "COMMIT", nil, nil, nil)
         }
 
-        if failed == 0 {
-            setCSVImported(true)
-            print("CSV import completed successfully")
-        } else {
-            print("CSV import completed with \(failed) failures")
-        }
-
-        return failed
+        // Another import would bring back renamed people under their old names.
+        setCSVImported(true)
+        print("CSV import completed with \(failed) failures")
     }
     
     private func loadImage(named imageName: String) -> UIImage? {
