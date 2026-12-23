@@ -51,6 +51,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var lastSessionToggleAt: Date?
     private var livePresenceTimer: Timer?
     private var livePresenceInFlight = false
+    private var isAnimatingGimbal = false
     private var lastLiveFaceDetectedAt: Date?
     private var lastTop3LogAt: Date?
     private var didLogOrientation = false
@@ -348,14 +349,38 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         guard let accessory = currentDockAccessory else {
             return .noGimbal
         }
+        guard !isAnimatingGimbal else {
+            return .error("Another gesture is still running")
+        }
+
+        isAnimatingGimbal = true
+        defer { isAnimatingGimbal = false }
+
+        // DockKit terminates the app if an animation starts while system tracking is on.
+        let result: GimbalAnimationResult
+        do {
+            try await DockAccessoryManager.shared.setSystemTrackingEnabled(false)
+            let progress = try await accessory.animate(motion: animation)
+            let deadline = Date().addingTimeInterval(10)
+            while !progress.isFinished && !progress.isCancelled && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            result = .success
+        } catch {
+            updateDockKitError(error)
+            print("[DockKit] Gesture \(animationName) failed: \(error)")
+            result = .error(String(describing: error))
+        }
 
         do {
-            _ = try await accessory.animate(motion: animation)
-            return .success
+            try await DockAccessoryManager.shared.setSystemTrackingEnabled(systemTracking)
         } catch {
-            lastDockKitError = String(describing: error)
-            return .error(String(describing: error))
+            updateDockKitError(error)
+            print("[DockKit] Could not restore tracking: \(error)")
         }
+        updateSystemTrackingState()
+        print("[DockKit] Gesture \(animationName) ended, tracking on: \(isSystemTrackingEnabled)")
+        return result
     }
 
     private func subscribeToAccessoryEvents(accessory: DockAccessory) {
