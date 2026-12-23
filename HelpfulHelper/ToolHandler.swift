@@ -18,6 +18,11 @@ class ToolHandler {
                 return try associateLastFace(arguments)
             case "animateGimbal":
                 return try await animateGimbal(arguments)
+            case "moveDock":
+                return try await moveDock(arguments)
+            case "followPeople":
+                await cameraCoordinator.followPeople()
+                return "The dock follows people again."
             default:
                 throw ToolHandlerError.unknownFunction(call.name)
             }
@@ -75,9 +80,28 @@ class ToolHandler {
 
     private func animateGimbal(_ arguments: [String: Any]) async throws -> String {
         let animation = try requiredString("animation", in: arguments)
-        switch await cameraCoordinator.performGimbalAnimation(animation) {
+        return describe(await cameraCoordinator.performGimbalAnimation(animation))
+    }
+
+    private func moveDock(_ arguments: [String: Any]) async throws -> String {
+        guard let pan = arguments["panDegrees"] as? Double, let tilt = arguments["tiltDegrees"] as? Double else {
+            throw ToolHandlerError.missingArgument("panDegrees or tiltDegrees")
+        }
+        let speeds = ["slow": 20.0, "normal": 60.0, "fast": 120.0]
+        return describe(await cameraCoordinator.moveDock(
+            panDegrees: pan,
+            tiltDegrees: tilt,
+            isRelative: try requiredString("mode", in: arguments) == "relative",
+            degreesPerSecond: speeds[try requiredString("speed", in: arguments)] ?? 60
+        ))
+    }
+
+    private func describe(_ result: DockCommandResult) -> String {
+        switch result {
         case .success:
-            return "Gesture completed."
+            return "Movement completed."
+        case .limited:
+            return "The dock moved as far as it can, but not the full amount."
         case .noGimbal:
             return "Error: no dock is connected."
         case .error(let message):

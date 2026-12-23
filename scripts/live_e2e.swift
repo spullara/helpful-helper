@@ -16,6 +16,8 @@ struct LiveE2E {
         Step(say: "Holly, please nod yes.", tool: "animateGimbal", expected: []),
         Step(say: "Holly, remember my face. My name is Jane, spelled J, A, N, E. That spelling is correct.", tool: "associateLastFaceWithUser", expected: []),
         Step(say: "Holly, what is all around you?", tool: "observe both", expected: ["42", "forty-two", "forty two"]),
+        Step(say: "Holly, turn left ninety degrees, then tilt up a bit.", tool: "moveDock", expected: []),
+        Step(say: "Holly, look back at me.", tool: "followPeople", expected: []),
         Step(say: "Holly, stop listening now.", tool: "stopListening", expected: [])
     ]
 
@@ -35,6 +37,7 @@ final class Runner {
     private var pendingAudio = Data()
     private var reply = ""
     private var calls: [String] = []
+    private var details: [String] = []
     private var errors: [String] = []
     private var started = false
     private var closedReason: String?
@@ -64,13 +67,14 @@ final class Runner {
             return ("FAIL: session did not start. \(errors)", false)
         }
         let microphone = Task { await streamMicrophone() }
-        try await send(LiveSession.contextEvent("In view of the front camera: Jane. In view of the back camera: nobody. The main person is looking at you."))
+        try? await send(LiveSession.contextEvent("In view of the front camera: Jane. In view of the back camera: nobody. The main person is looking at you."))
 
         var lines = ["# \(LiveSession.model) end-to-end run", ""]
         var passed = true
         for (step, audio) in zip(steps, speech) {
             reply = ""
             calls = []
+            details = []
             pendingAudio = audio
             _ = await wait(15, until: { self.pendingAudio.isEmpty })
             lastActivity = Date()
@@ -84,14 +88,14 @@ final class Runner {
             lines += [
                 "## \(matched ? "PASS" : "FAIL")",
                 "- User: \(step.say)",
-                "- Tools: \(calls.isEmpty ? "none" : calls.joined(separator: ", "))",
+                "- Tools: \(details.isEmpty ? "none" : details.joined(separator: ", "))",
                 "- Holly: \(reply.trimmingCharacters(in: .whitespacesAndNewlines))",
                 ""
             ]
         }
 
         microphone.cancel()
-        try await send(LiveSession.closeEvent)
+        try? await send(LiveSession.closeEvent)
         _ = await wait(15, until: { self.closedReason != nil })
         passed = passed && errors.isEmpty && closedReason == "close_requested"
         lines += [
@@ -105,7 +109,8 @@ final class Runner {
     private func receive() async {
         while closedReason == nil {
             guard let message = try? await socket.receive() else {
-                errors.append("connection lost, code \(socket.closeCode.rawValue)")
+                let reason = socket.closeReason.map { String(decoding: $0, as: UTF8.self) } ?? "no reason"
+                errors.append("connection lost, code \(socket.closeCode.rawValue), \(reason)")
                 return
             }
             guard case .string(let text) = message, let event = LiveSession.parse(text) else { continue }
@@ -117,6 +122,7 @@ final class Runner {
                 lastActivity = Date()
             case .functionCall(let call):
                 calls.append(call.name)
+                details.append("\(call.name) \(call.arguments)")
                 if call.arguments.contains("\"both\"") { calls.append("\(call.name) both") }
                 for event in LiveSession.functionOutputEvents(callId: call.callId, output: Self.output(for: call)) {
                     try? await send(event)

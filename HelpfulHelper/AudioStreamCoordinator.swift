@@ -117,6 +117,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         finishUserTurn()
         finishAssistantTurn()
         updateListening()
+        Task { [cameraCoordinator] in await cameraCoordinator.followPeople() }
     }
 
     private func send(_ payload: [String: Any], on socket: URLSessionWebSocketTask) {
@@ -251,7 +252,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     // MARK: - Presence
 
     private func sendPresence(on socket: URLSessionWebSocketTask) {
-        let isLooking = cameraCoordinator.dockState == .docked ? cameraCoordinator.liveLookingConfidence >= 0.5 : nil
+        let isLooking = cameraCoordinator.isTrackingPeople ? cameraCoordinator.liveLookingConfidence >= 0.5 : nil
         Task.detached { [weak self, cameraCoordinator] in
             var facts: [String] = []
             for camera in ["front", "back"] {
@@ -286,8 +287,8 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
             return
         }
 
-        // Only the dock tracks people. While docked with nobody in view, send silence to keep the stream continuous.
-        let isAudible = cameraCoordinator.dockState != .docked || cameraCoordinator.trackedSubjects.contains { subject in
+        // While the dock tracks people but nobody is in view, send silence to keep the stream continuous.
+        let isAudible = !cameraCoordinator.isTrackingPeople || cameraCoordinator.trackedSubjects.contains { subject in
             if case .person = subject { return true }
             return false
         }

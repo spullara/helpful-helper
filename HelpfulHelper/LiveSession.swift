@@ -154,12 +154,14 @@ enum LiveSession {
         - Cameras: look through the front camera, the back camera, or both, and describe or read what is there.
         - Web search: find current information.
         - Faces: remember the name of the person in front of you.
+        - Movement: turn the dock left or right, tilt it up or down, or center it, by any amount and at any speed. The dock holds its position until you make it follow people again.
         - Gestures: move the dock to nod yes, shake no, wake up, or do a kapow flourish.
         - Stop listening: end the conversation until someone wakes you again.
 
         Delegate to the backend when:
         - The answer depends on what you can see, or on current information.
         - Someone asks you to remember who they are, after you have confirmed the spelling of their name.
+        - Someone asks you to move, turn, look in a direction, look around, or look back at them. Do exactly what they ask, including several moves in order.
         - Someone asks for a gesture, or a gesture adds clear value. Use gestures sparingly.
         - Someone asks you to stop listening or go to sleep. Say a goodbye of a few words. If they only say "stop" or "wait", stop speaking but keep listening.
         - The request needs careful reasoning.
@@ -168,6 +170,7 @@ enum LiveSession {
         - You can answer from the conversation, the application's facts, or your own knowledge.
         - You need a brief clarification.
 
+        The backend tools are your only abilities. If someone asks for something else, say that you cannot do it. Never say that you moved until the backend confirms it.
         Delegate before you give an answer that depends on backend work. Do not guess the result while waiting.
         """
     }
@@ -180,6 +183,9 @@ enum LiveSession {
         - Use web_search for current information.
         - Use associateLastFaceWithUser to remember the name of the person in front of the device. The device captures the face while the person speaks, so do not call observe first.
         - Use animateGimbal for gestures.
+        - Use moveDock to turn or tilt the device. If the user gives no amount, use 45 degrees to turn and 20 degrees to tilt. "A bit" is about 15 degrees. To center, use absolute mode with 0 and 0. For several moves, call it once for each move, in order.
+        - To describe something in another direction, call moveDock first, then observe.
+        - Use followPeople when the user wants the device to look at them or follow them again.
         - Use stopListening only when the user asks the assistant to stop listening or go to sleep.
 
         Return only the relevant facts in one or two short plain sentences that are easy to say aloud. No Markdown or links.
@@ -207,6 +213,21 @@ enum LiveSession {
             "Animates the dock with a short physical gesture: agree (yes), disagree (no), greet (wakeup), or punctuate (kapow).",
             ["animation": ["type": "string", "enum": ["yes", "no", "wakeup", "kapow"]]]
         ),
+        function(
+            "moveDock",
+            "Turns and tilts the dock, then holds that position until followPeople is called.",
+            [
+                "panDegrees": ["type": "number", "description": "Positive turns right. Negative turns left."],
+                "tiltDegrees": ["type": "number", "description": "Positive tilts up. Negative tilts down."],
+                "mode": [
+                    "type": "string",
+                    "enum": ["relative", "absolute"],
+                    "description": "relative moves from the current position; absolute moves to an angle from the center."
+                ],
+                "speed": ["type": "string", "enum": ["slow", "normal", "fast"]]
+            ]
+        ),
+        function("followPeople", "Makes the dock look at people and follow them again.", [:]),
         function(stopListening, "Ends the conversation. The assistant stops listening until someone wakes it again.", [:])
     ]
 

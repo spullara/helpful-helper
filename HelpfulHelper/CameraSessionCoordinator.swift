@@ -7,6 +7,7 @@
 
 import AVFoundation
 import DockKit
+import Spatial
 import CoreImage
 import UIKit
 import SwiftUI
@@ -18,8 +19,9 @@ enum DockConnectionState: String {
     case undocked
 }
 
-enum GimbalAnimationResult {
+enum DockCommandResult {
     case success
+    case limited
     case noGimbal
     case error(String)
 }
@@ -51,7 +53,11 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var lastSessionToggleAt: Date?
     private var livePresenceTimer: Timer?
     private var livePresenceInFlight = false
-    private var isAnimatingGimbal = false
+    private var isDockCommandRunning = false
+    private var dockPosition: Vector3D?
+    private var motionStatesTask: Task<Void, Never>?
+    /// True after a requested turn, until someone asks the dock to follow people again.
+    private(set) var isHoldingDockPosition = false
     private var lastLiveFaceDetectedAt: Date?
     private var lastTop3LogAt: Date?
     private var didLogOrientation = false
@@ -92,6 +98,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     deinit {
         stopLivePresence()
         accessoryEventsTask?.cancel()
+        motionStatesTask?.cancel()
         gimbalStandbyWatchdogTimer?.invalidate()
         faceDetectionTimer?.invalidate()
     }
@@ -294,6 +301,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                         }
 
                         subscribeToAccessoryEvents(accessory: accessory)
+                        subscribeToMotionStates(accessory: accessory)
 
                         // Set framing mode to center when accessory connects
                         if !systemTracking {
@@ -313,6 +321,10 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                     case .undocked:
                         accessoryEventsTask?.cancel()
                         accessoryEventsTask = nil
+                        motionStatesTask?.cancel()
+                        motionStatesTask = nil
+                        dockPosition = nil
+                        await followPeople()
                         print("Dock accessory disconnected")
 
                     @unknown default:
@@ -341,46 +353,142 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         }
     }
 
+    var isTrackingPeople: Bool {
+        dockState == .docked && !isHoldingDockPosition && !isDockCommandRunning
+    }
+
     @MainActor
-    func performGimbalAnimation(_ animationName: String) async -> GimbalAnimationResult {
+    func performGimbalAnimation(_ animationName: String) async -> DockCommandResult {
         guard let animation = Self.dockAccessoryAnimation(named: animationName) else {
             return .error("Unsupported gimbal animation: \(animationName)")
         }
-        guard let accessory = currentDockAccessory else {
-            return .noGimbal
+        return await runDockCommand("gesture \(animationName)") { accessory in
+            try await accessory.animate(motion: animation)
         }
-        guard !isAnimatingGimbal else {
-            return .error("Another gesture is still running")
+    }
+
+    /// Turns the dock and holds the new position. Positive pan is right, and positive tilt is up.
+    @MainActor
+    func moveDock(panDegrees: Double, tiltDegrees: Double, isRelative: Bool, degreesPerSecond: Double) async -> DockCommandResult {
+        guard currentDockAccessory != nil else { return .noGimbal }
+
+        // DockKit pitch is negative when the dock tilts up.
+        let requested = Vector3D(x: -tiltDegrees * .pi / 180, y: panDegrees * .pi / 180, z: 0)
+        let wasHolding = isHoldingDockPosition
+        isHoldingDockPosition = true
+        var isLimited = false
+
+        let result = await runDockCommand("move pan \(panDegrees) tilt \(tiltDegrees) relative \(isRelative)") { [weak self] accessory in
+            let limits = try? accessory.limits
+            let position = self?.dockPosition
+            let pitch = Self.limited(requested.x, by: limits?.pitch, from: position?.x, isRelative: isRelative)
+            let yaw = Self.limited(requested.y, by: limits?.yaw, from: position?.y, isRelative: isRelative)
+            isLimited = abs(pitch - requested.x) > 0.02 || abs(yaw - requested.y) > 0.02
+
+            let distance = isRelative
+                ? max(abs(pitch), abs(yaw))
+                : max(abs(pitch - (position?.x ?? 0)), abs(yaw - (position?.y ?? 0)))
+            let maximumSpeed = min(limits?.pitch?.maximumSpeed ?? .infinity, limits?.yaw?.maximumSpeed ?? .infinity)
+            let requestedSpeed = degreesPerSecond * .pi / 180
+            let speed = maximumSpeed > 0 ? min(requestedSpeed, maximumSpeed) : requestedSpeed
+            return try await accessory.setOrientation(
+                Vector3D(x: pitch, y: yaw, z: 0),
+                duration: .seconds(max(0.5, distance / speed)),
+                relative: isRelative
+            )
         }
 
-        isAnimatingGimbal = true
-        defer { isAnimatingGimbal = false }
+        switch result {
+        case .success:
+            return isLimited ? .limited : .success
+        case .limited, .noGimbal, .error:
+            if !wasHolding { await followPeople() }
+            return result
+        }
+    }
 
-        // DockKit terminates the app if an animation starts while system tracking is on.
-        let result: GimbalAnimationResult
+    @MainActor
+    func followPeople() async {
+        guard isHoldingDockPosition else { return }
+        isHoldingDockPosition = false
+        // A running command restores tracking when it ends.
+        if !isDockCommandRunning { await restoreTracking() }
+    }
+
+    private static func limited(
+        _ value: Double,
+        by limit: DockAccessory.Limits.Limit?,
+        from position: Double?,
+        isRelative: Bool
+    ) -> Double {
+        guard let range = limit?.positionRange else { return value }
+        guard isRelative else { return min(max(value, range.lowerBound), range.upperBound) }
+        guard let position else { return value }
+        return min(max(position + value, range.lowerBound), range.upperBound) - position
+    }
+
+    @MainActor
+    private func runDockCommand(
+        _ name: String,
+        start: (DockAccessory) async throws -> Progress
+    ) async -> DockCommandResult {
+        guard let accessory = currentDockAccessory else { return .noGimbal }
+        guard !isDockCommandRunning else { return .error("The dock is still moving") }
+        isDockCommandRunning = true
+
+        let result: DockCommandResult
         do {
+            // DockKit terminates the app if a command starts while system tracking is on.
             try await DockAccessoryManager.shared.setSystemTrackingEnabled(false)
-            let progress = try await accessory.animate(motion: animation)
-            let deadline = Date().addingTimeInterval(10)
+            let progress: Progress
+            do {
+                progress = try await start(accessory)
+            } catch {
+                print("[DockKit] \(name) refused, trying again: \(error)")
+                try await Task.sleep(for: .seconds(1))
+                progress = try await start(accessory)
+            }
+            let deadline = Date().addingTimeInterval(15)
             while !progress.isFinished && !progress.isCancelled && Date() < deadline {
                 try await Task.sleep(for: .milliseconds(100))
             }
             result = .success
+            print("[DockKit] \(name) finished")
         } catch {
             updateDockKitError(error)
-            print("[DockKit] Gesture \(animationName) failed: \(error)")
+            print("[DockKit] \(name) failed: \(error)")
             result = .error(String(describing: error))
         }
 
+        isDockCommandRunning = false
+        if !isHoldingDockPosition { await restoreTracking() }
+        return result
+    }
+
+    @MainActor
+    private func restoreTracking() async {
         do {
             try await DockAccessoryManager.shared.setSystemTrackingEnabled(systemTracking)
         } catch {
             updateDockKitError(error)
             print("[DockKit] Could not restore tracking: \(error)")
         }
+        lastTrackingUpdateAt = Date()
         updateSystemTrackingState()
-        print("[DockKit] Gesture \(animationName) ended, tracking on: \(isSystemTrackingEnabled)")
-        return result
+        print("[DockKit] Tracking on: \(isSystemTrackingEnabled)")
+    }
+
+    private func subscribeToMotionStates(accessory: DockAccessory) {
+        motionStatesTask?.cancel()
+        motionStatesTask = Task { @MainActor [weak self] in
+            do {
+                for await state in try accessory.motionStates {
+                    self?.dockPosition = state.angularPositions
+                }
+            } catch {
+                print("[DockKit] Position updates are not available: \(error)")
+            }
+        }
     }
 
     private func subscribeToAccessoryEvents(accessory: DockAccessory) {
@@ -464,7 +572,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     }
 
     private func checkGimbalStandby() {
-        if dockState != .docked {
+        if !isTrackingPeople {
             gimbalStandbySuspected = false
             return
         }
