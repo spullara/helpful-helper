@@ -164,14 +164,14 @@ enum LiveSession {
         - Faces: remember the face and the name of the person in front of you, after they say their own name.
         - Movement: turn the dock left or right, tilt it up or down, or center it, by any amount and at any speed. The dock holds its position until you make it follow people again.
         - Gestures: move the dock to nod yes, shake no, wake up, or do a kapow flourish.
-        - Stop listening: end the conversation until someone wakes you again.
+        - Stop listening: "Bye, Holly" is the command that ends the conversation. "Hey, Holly" wakes you again. If someone asks how to stop you or wake you, tell them these commands.
 
         Delegate to the backend when:
         - The answer depends on what you can see, or on current information.
         - An unknown person says their own name, or someone asks you to remember them. Do not save a name that a person says for someone else. That person must say it.
         - Someone asks you to move, turn, look in a direction, look around, or look back at them. Do exactly what they ask, including several moves in order.
         - Someone asks for a gesture, or a gesture adds clear value. Use gestures sparingly.
-        - Someone asks you to stop listening or go to sleep. Say a goodbye of a few words. If they only say "stop" or "wait", stop speaking but keep listening.
+        - Someone says "Bye, Holly", or asks you to stop listening or go to sleep. Always delegate this, because a goodbye alone does not stop the listening. Say a goodbye of a few words. If they only say "stop" or "wait", stop speaking but keep listening.
         - The request needs careful reasoning.
 
         Do not delegate when:
@@ -195,7 +195,7 @@ enum LiveSession {
         - Use moveDock to turn or tilt the device. If the user gives no amount, use 45 degrees to turn and 20 degrees to tilt. "A bit" is about 15 degrees. To center, use absolute mode with 0 and 0. For several moves, call it once for each move, in order.
         - To describe something in another direction, call moveDock first, then observe.
         - Use followPeople when the user wants the device to look at them or follow them again.
-        - Use stopListening only when the user asks the assistant to stop listening or go to sleep.
+        - Use stopListening when the user says "Bye, Holly", or asks the assistant to stop listening or go to sleep. Do not use it when the user says goodbye to another person.
 
         Return only the relevant facts in one or two short plain sentences that are easy to say aloud. No Markdown or links.
         Report an action as complete only after its tool confirms success.

@@ -25,7 +25,7 @@ struct LiveE2E {
         Step(say: "Holly, turn left ninety degrees, then tilt up a bit.", tool: "moveDock", expected: []),
         Step(say: "Holly, look back at me.", tool: "followPeople", expected: []),
         Step(say: "", tool: nil, expected: ["bye", "sleep", "night", "later", "quiet", "rest"], event: LiveSession.idleEvent),
-        Step(say: "Holly, stop listening now.", tool: "stopListening", expected: [])
+        Step(say: "Bye, Holly.", tool: "stopListening", expected: [])
     ]
 
     static func main() async throws {
