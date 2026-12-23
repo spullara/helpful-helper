@@ -175,7 +175,7 @@ enum LiveSession {
 
         - Use observe for any question about the surroundings. The front camera faces the user and the back camera faces away from the user. Trust the names that observe returns for recognized faces, and never guess the name of an unknown face.
         - Use web_search for current information.
-        - Use associateLastFaceWithUser to remember the name of the person in front of the device.
+        - Use associateLastFaceWithUser to remember the name of the person in front of the device. The device captures the face while the person speaks, so do not call observe first.
         - Use animateGimbal for gestures.
 
         Return only the relevant facts in one or two short plain sentences that are easy to say aloud. No Markdown or links.
