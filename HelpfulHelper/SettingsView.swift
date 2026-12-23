@@ -10,7 +10,7 @@ struct SettingsView: View {
     @State private var showUnassociateConfirmation = false
     @AppStorage("showFaceLandmarks") private var showFaceLandmarks: Bool = false
     @AppStorage("liveMatchThreshold") private var liveMatchThreshold: Double = 0.4
-    @AppStorage("assistantSpeechRate") private var assistantSpeechRate: Double = 1.15
+    @AppStorage(AssistantPace.storageKey) private var assistantPace = AssistantPace.defaultValue
     
     var body: some View {
         NavigationView {
@@ -75,8 +75,11 @@ struct SettingsView: View {
                     }
 
                     Section(header: Text("Assistant")) {
-                        Text("Speech rate: \(assistantSpeechRate, specifier: "%.2f")×")
-                        Slider(value: $assistantSpeechRate, in: 0.8...1.4, step: 0.05)
+                        Picker("Speaking pace", selection: $assistantPace) {
+                            ForEach(AssistantPace.allCases) { pace in
+                                Text(pace.label).tag(pace)
+                            }
+                        }
                         Text("Applies on next session start.")
                             .font(.caption)
                             .foregroundColor(.secondary)

@@ -53,7 +53,6 @@
 		22EF60A12CCAFC2900F2BCDC /* Exceptions for "HelpfulHelper" folder in "HelpfulHelper" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				"FaceId-resnet50-quantized.mlmodel",
 				Info.plist,
 			);
 			target = 22EF607A2CCAFC2800F2BCDC /* HelpfulHelper */;

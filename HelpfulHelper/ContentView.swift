@@ -37,7 +37,6 @@ struct ContentView: View {
 }
 
 struct MainView: View {
-    @State private var isSessionActive = false
     @State private var transcripts: [String] = []
     @State private var lastCapturedImage: UIImage?
     private var faceIdentifier = Faces()
@@ -76,10 +75,10 @@ struct MainView: View {
             VStack {
                 HStack {
                     Button(action: toggleSession) {
-                        Text(isSessionActive ? "Sleep" : "Wake")
+                        Text(audioCoordinator.isSessionActive ? "Sleep" : "Wake")
                             .font(.headline)
                             .padding()
-                            .background(isSessionActive ? Color.red : Color.green)
+                            .background(audioCoordinator.isSessionActive ? Color.red : Color.green)
                             .foregroundColor(.white)
                             .cornerRadius(10)
                     }
@@ -279,12 +278,11 @@ struct MainView: View {
     }
 
     private func toggleSession() {
-        if isSessionActive {
+        if audioCoordinator.isSessionActive {
             audioCoordinator.endSession()
         } else {
             audioCoordinator.startSession()
         }
-        isSessionActive.toggle()
     }
 
     private func resetDatabase() {

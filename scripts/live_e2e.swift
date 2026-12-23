@@ -1,0 +1,193 @@
+import AppKit
+import AVFoundation
+
+/// Holds a real spoken conversation with the Live API, using the app's own session configuration.
+@main
+struct LiveE2E {
+    struct Step {
+        let say: String
+        let tool: String?
+        let expected: [String]
+    }
+
+    static let steps = [
+        Step(say: "Holly, what is my name?", tool: nil, expected: ["jane"]),
+        Step(say: "Holly, what number is written on the sign in front of you?", tool: "observe", expected: ["42", "forty-two", "forty two"]),
+        Step(say: "Holly, please nod yes.", tool: "animateGimbal", expected: []),
+        Step(say: "Holly, remember my face. My name is Jane, spelled J, A, N, E. That spelling is correct.", tool: "associateLastFaceWithUser", expected: [])
+    ]
+
+    static func main() async throws {
+        let reportURL = URL(fileURLWithPath: CommandLine.arguments[1])
+        let runner = Runner(apiKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"]!)
+        let (report, passed) = try await runner.run(steps)
+        try report.write(to: reportURL, atomically: true, encoding: .utf8)
+        print(report)
+        exit(passed ? 0 : 1)
+    }
+}
+
+@MainActor
+final class Runner {
+    private let socket: URLSessionWebSocketTask
+    private var pendingAudio = Data()
+    private var reply = ""
+    private var calls: [String] = []
+    private var errors: [String] = []
+    private var started = false
+    private var closedReason: String?
+    private var lastActivity = Date()
+    private var burstStart: Date?
+    private var burstSeconds = 0.0
+    private var maxAudioLead = 0.0
+
+    init(apiKey: String) {
+        var request = URLRequest(url: LiveSession.url)
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        socket = URLSession.shared.webSocketTask(with: request)
+        socket.maximumMessageSize = 16 * 1024 * 1024
+    }
+
+    func run(_ steps: [LiveE2E.Step]) async throws -> (String, Bool) {
+        let speech = try steps.map { try Self.synthesize($0.say) }
+        socket.resume()
+        Task { await receive() }
+        do {
+            try await send(LiveSession.startEvent(pace: .brisk))
+        } catch {
+            let status = (socket.response as? HTTPURLResponse)?.statusCode ?? 0
+            return ("FAIL: connection refused, HTTP \(status)\(status == 401 ? " (invalid OPENAI_API_KEY)" : "")", false)
+        }
+        guard await wait(20, until: { self.started || !self.errors.isEmpty }), started else {
+            return ("FAIL: session did not start. \(errors)", false)
+        }
+        let microphone = Task { await streamMicrophone() }
+        try await send(LiveSession.contextEvent("In view of the front camera: Jane. In view of the back camera: nobody. The main person is looking at you."))
+
+        var lines = ["# \(LiveSession.model) end-to-end run", ""]
+        var passed = true
+        for (step, audio) in zip(steps, speech) {
+            reply = ""
+            calls = []
+            pendingAudio = audio
+            _ = await wait(15, until: { self.pendingAudio.isEmpty })
+            lastActivity = Date()
+            let matched = await wait(40, until: {
+                let text = self.reply.lowercased()
+                return (step.tool.map(self.calls.contains) ?? true)
+                    && (step.expected.isEmpty ? !text.isEmpty : step.expected.contains(where: text.contains))
+            })
+            _ = await wait(15, until: { Date().timeIntervalSince(self.lastActivity) > 3 })
+            passed = passed && matched
+            lines += [
+                "## \(matched ? "PASS" : "FAIL")",
+                "- User: \(step.say)",
+                "- Tools: \(calls.isEmpty ? "none" : calls.joined(separator: ", "))",
+                "- Holly: \(reply.trimmingCharacters(in: .whitespacesAndNewlines))",
+                ""
+            ]
+        }
+
+        microphone.cancel()
+        try await send(LiveSession.closeEvent)
+        _ = await wait(15, until: { self.closedReason != nil })
+        passed = passed && errors.isEmpty && closedReason == "close_requested"
+        lines += [
+            "- Close reason: \(closedReason ?? "none")",
+            "- Errors: \(errors.isEmpty ? "none" : errors.joined(separator: "; "))",
+            String(format: "- Largest audio lead over real time: %.2f s", maxAudioLead)
+        ]
+        return (lines.joined(separator: "\n"), passed)
+    }
+
+    private func receive() async {
+        while closedReason == nil {
+            guard let message = try? await socket.receive() else {
+                errors.append("connection lost, code \(socket.closeCode.rawValue)")
+                return
+            }
+            guard case .string(let text) = message, let event = LiveSession.parse(text) else { continue }
+            switch event {
+            case .started: started = true
+            case .audio(let data): trackPacing(data)
+            case .assistantTranscript(let delta):
+                reply += delta
+                lastActivity = Date()
+            case .functionCall(let call):
+                calls.append(call.name)
+                for event in LiveSession.functionOutputEvents(callId: call.callId, output: Self.output(for: call)) {
+                    try? await send(event)
+                }
+            case .closed(let reason): closedReason = reason
+            case .error(let message): errors.append(message)
+            case .userTranscript, .other: break
+            }
+        }
+    }
+
+    private func trackPacing(_ data: Data) {
+        let now = Date()
+        if burstStart == nil || now.timeIntervalSince(burstStart!) > burstSeconds + 0.5 {
+            burstStart = now
+            burstSeconds = 0
+        }
+        burstSeconds += Double(data.count) / 48000
+        maxAudioLead = max(maxAudioLead, burstSeconds - now.timeIntervalSince(burstStart!))
+    }
+
+    private func streamMicrophone() async {
+        let chunk = 4800
+        while !Task.isCancelled {
+            var audio = Data(pendingAudio.prefix(chunk))
+            pendingAudio = Data(pendingAudio.dropFirst(chunk))
+            audio.append(Data(count: chunk - audio.count))
+            try? await send(LiveSession.audioEvent(audio))
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    private func send(_ payload: [String: Any]) async throws {
+        try await socket.send(.string(String(decoding: JSONSerialization.data(withJSONObject: payload), as: UTF8.self)))
+    }
+
+    private func wait(_ seconds: Double, until condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
+    }
+
+    private static func output(for call: LiveSession.FunctionCall) -> Any {
+        guard call.name == "observe" else { return "Success." }
+        return [
+            ["type": "input_text", "text": "front camera. Faces: none detected."],
+            ["type": "input_image", "image_url": "data:image/jpeg;base64,\(signImage().base64EncodedString())", "detail": "auto"]
+        ]
+    }
+
+    private static func signImage() -> Data {
+        let image = NSImage(size: NSSize(width: 640, height: 480), flipped: false) { rect in
+            NSColor.white.setFill()
+            rect.fill()
+            ("42" as NSString).draw(at: NSPoint(x: 180, y: 120), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 220)])
+            return true
+        }
+        return NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .jpeg, properties: [:])!
+    }
+
+    private static func synthesize(_ text: String) throws -> Data {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let say = Process()
+        say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        say.arguments = ["-o", url.path, "--data-format=LEI16@24000", text]
+        try say.run()
+        say.waitUntilExit()
+        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatInt16, interleaved: true)
+        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
+        try file.read(into: buffer)
+        return Data(bytes: buffer.int16ChannelData![0], count: Int(buffer.frameLength) * 2)
+    }
+}

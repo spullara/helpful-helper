@@ -1,0 +1,222 @@
+import Foundation
+
+enum AssistantPace: String, CaseIterable, Identifiable {
+    case relaxed, natural, brisk
+
+    static let storageKey = "assistantPace"
+    static let defaultValue = AssistantPace.brisk
+
+    var id: String { rawValue }
+    var label: String { rawValue.capitalized }
+
+    static var current: AssistantPace {
+        UserDefaults.standard.string(forKey: storageKey).flatMap(AssistantPace.init) ?? defaultValue
+    }
+
+    fileprivate var instruction: String {
+        switch self {
+        case .relaxed: return "Speak slowly and deliberately, with clear pauses."
+        case .natural: return "Speak at a natural, conversational pace."
+        case .brisk: return "Speak quickly and efficiently, with short pauses."
+        }
+    }
+}
+
+/// Wire format for the OpenAI Live API. Foundation only, so scripts/live_e2e.sh can compile it on macOS.
+enum LiveSession {
+    static let url = URL(string: "wss://api.openai.com/v1/live/sessions")!
+    static let model = "gpt-live-1.2"
+    static let backendModel = "gpt-6-luna"
+
+    struct FunctionCall {
+        let name: String
+        let callId: String
+        let arguments: String
+    }
+
+    enum Event {
+        case started
+        case audio(Data)
+        case userTranscript(String)
+        case assistantTranscript(String)
+        case functionCall(FunctionCall)
+        case closed(reason: String)
+        case error(String)
+        case other(String)
+    }
+
+    static func startEvent(pace: AssistantPace) -> [String: Any] {
+        [
+            "type": "session.start",
+            "session": [
+                "model": model,
+                "instructions": voiceInstructions(pace: pace),
+                "audio": [
+                    "format": ["type": "audio/pcm", "rate": 24000],
+                    "output": ["voice": "marin"]
+                ],
+                "delegation": [
+                    "type": "responses",
+                    "responses": [
+                        "model": backendModel,
+                        "instructions": backendInstructions,
+                        "reasoning": ["effort": "low"],
+                        "tools": tools,
+                        "tool_choice": "auto",
+                        "parallel_tool_calls": false
+                    ]
+                ]
+            ]
+        ]
+    }
+
+    static func audioEvent(_ pcm: Data) -> [String: Any] {
+        ["type": "session.input_audio.append", "audio": pcm.base64EncodedString()]
+    }
+
+    /// Adds facts the assistant can use without saying them aloud.
+    static func contextEvent(_ content: String) -> [String: Any] {
+        ["type": "session.thinking.append", "delegation_id": NSNull(), "content": content]
+    }
+
+    /// `output` is a string, or an array of Responses content parts when it includes images.
+    static func functionOutputEvents(callId: String, output: Any) -> [[String: Any]] {
+        [
+            [
+                "type": "response.item.create",
+                "item": ["type": "function_call_output", "call_id": callId, "output": output]
+            ],
+            ["type": "response.create"]
+        ]
+    }
+
+    static let closeEvent: [String: Any] = ["type": "session.close"]
+
+    static func parse(_ text: String) -> Event? {
+        guard let message = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let type = message["type"] as? String else { return nil }
+
+        switch type {
+        case "session.started":
+            return .started
+        case "session.output_audio.delta":
+            return (message["delta"] as? String).flatMap { Data(base64Encoded: $0) }.map(Event.audio)
+        case "session.input_transcript.delta":
+            return (message["delta"] as? String).map(Event.userTranscript)
+        case "session.output_transcript.delta":
+            return (message["delta"] as? String).map(Event.assistantTranscript)
+        case "response.event":
+            return parseBackendEvent(message["event"] as? [String: Any] ?? [:])
+        case "session.closed":
+            return .closed(reason: message["reason"] as? String ?? "unknown")
+        case "error":
+            return .error(String(describing: message["error"] ?? message))
+        default:
+            return .other(type)
+        }
+    }
+
+    private static func parseBackendEvent(_ event: [String: Any]) -> Event {
+        let type = event["type"] as? String ?? "unknown"
+        if type == "response.output_item.done",
+           let item = event["item"] as? [String: Any],
+           item["type"] as? String == "function_call",
+           let name = item["name"] as? String,
+           let callId = item["call_id"] as? String,
+           let arguments = item["arguments"] as? String {
+            return .functionCall(FunctionCall(name: name, callId: callId, arguments: arguments))
+        }
+        if type == "response.failed" || type == "error" {
+            return .error(String(describing: event))
+        }
+        return .other(type)
+    }
+
+    private static func voiceInstructions(pace: AssistantPace) -> String {
+        """
+        You are "Holly", an AI assistant embodied in a robotic device on a movable dock.
+        You have the demeanor of a professional executive assistant: matter of fact, not cheerful.
+        You speak aloud, often to a group. Be as brief as possible and give details only when asked. Avoid filler.
+        \(pace.instruction)
+        If someone tells you a proper name, ask them to spell it.
+
+        Your front camera follows the person interacting with you. Your back camera faces directly away from them.
+        The application silently tells you who is in view and whether the main person is looking at you. Use these facts, but do not announce them unprompted.
+        Respond only to people who are talking to you. When people talk to each other, stay completely silent.
+
+        Backchannel policy: Do not produce any backchannel interjections while someone is speaking.
+
+        Interruption policy: Stop speaking immediately when the user interrupts. Listen, then respond to their latest request.
+
+        Delegation policy:
+        Backend tools:
+        - Cameras: look through the front or back camera and describe or read what is there.
+        - Web search: find current information.
+        - Faces: remember the name of the person in front of you.
+        - Gestures: move the dock to nod yes, shake no, wake up, or do a kapow flourish.
+
+        Delegate to the backend when:
+        - The answer depends on what you can see, or on current information.
+        - Someone asks you to remember who they are, after you have confirmed the spelling of their name.
+        - Someone asks for a gesture, or a gesture adds clear value. Use gestures sparingly.
+        - The request needs careful reasoning.
+
+        Do not delegate when:
+        - You can answer from the conversation, the application's facts, or your own knowledge.
+        - You need a brief clarification.
+
+        Delegate before you give an answer that depends on backend work. Do not guess the result while waiting.
+        """
+    }
+
+    private static let backendInstructions = """
+        You help "Holly", a voice assistant in a robotic device on a movable dock, during a live conversation.
+        Transcripts can contain mistakes, unfinished phrases, and later corrections. Use the latest context. If a needed detail is unclear, ask for it.
+
+        - Use observe for any question about the surroundings. The front camera faces the user and the back camera faces away from the user. Trust the names that observe returns for recognized faces, and never guess the name of an unknown face.
+        - Use web_search for current information.
+        - Use associateLastFaceWithUser to remember the name of the person in front of the device.
+        - Use animateGimbal for gestures.
+
+        Return only the relevant facts in one or two short plain sentences that are easy to say aloud. No Markdown or links.
+        Report an action as complete only after its tool confirms success.
+        """
+
+    private static let tools: [[String: Any]] = [
+        ["type": "web_search"],
+        function(
+            "observe",
+            "Captures a current image from a camera, with the names and positions of recognized faces.",
+            ["camera": [
+                "type": "string",
+                "enum": ["front", "back"],
+                "description": "front faces the user; back faces away from the user."
+            ]]
+        ),
+        function(
+            "associateLastFaceWithUser",
+            "Associates the last detected face with a user's name.",
+            ["userName": ["type": "string", "description": "The name of the person whose face was last detected."]]
+        ),
+        function(
+            "animateGimbal",
+            "Animates the dock with a short physical gesture: agree (yes), disagree (no), greet (wakeup), or punctuate (kapow).",
+            ["animation": ["type": "string", "enum": ["yes", "no", "wakeup", "kapow"]]]
+        )
+    ]
+
+    private static func function(_ name: String, _ description: String, _ properties: [String: Any]) -> [String: Any] {
+        [
+            "type": "function",
+            "name": name,
+            "description": description,
+            "strict": true,
+            "parameters": [
+                "type": "object",
+                "properties": properties,
+                "required": properties.keys.sorted(),
+                "additionalProperties": false
+            ]
+        ]
+    }
+}
