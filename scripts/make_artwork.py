@@ -26,7 +26,7 @@ def leaf(length, width, spikes=4):
     return path + "Z"
 
 
-def art(gray=False):
+def art(gray=False, features=True):
     c = (lambda color, tone: tone) if gray else (lambda color, tone: color)
     leaf_path = leaf(400, 250)
     veins = "M30,0 H325 M110,0 L150,-52 M110,0 L150,52 M200,0 L238,-46 M200,0 L238,46"
@@ -50,12 +50,15 @@ def art(gray=False):
             f'<circle cx="{x + 13}" cy="592" r="13" fill="#fff"/>'
         )
 
+    # HollyFaceView draws the eyes and the mouth when they move.
+    face = "" if not features else f"""{eye(404)}{eye(620)}
+    <path d="M430,716 Q512,800 594,716" stroke="{c('#173B2C', '#1c1c1c')}" stroke-width="24" stroke-linecap="round" fill="none"/>"""
+
     return f"""
     <circle cx="512" cy="628" r="286" fill="{c('url(#face)', '#f2f2f2')}"/>
     <ellipse cx="318" cy="702" rx="44" ry="28" fill="{c('#F58E7C', '#bdbdbd')}" opacity=".6"/>
     <ellipse cx="706" cy="702" rx="44" ry="28" fill="{c('#F58E7C', '#bdbdbd')}" opacity=".6"/>
-    {eye(404)}{eye(620)}
-    <path d="M430,716 Q512,800 594,716" stroke="{c('#173B2C', '#1c1c1c')}" stroke-width="24" stroke-linecap="round" fill="none"/>
+    {face}
     {one_leaf('translate(500 372) rotate(-165)', '#6FDB95', '#2C9A5C', '#a8a8a8')}
     {one_leaf('translate(524 372) rotate(-15)', '#4CC67C', '#1F8049', '#9a9a9a')}
     {berry(458, 342, 57)}{berry(566, 342, 57)}{berry(512, 262, 57)}"""
@@ -90,12 +93,14 @@ def main():
         images.append({"filename": f"holly-{look}.png", "appearances": [{"appearance": "luminosity", "value": look}]})
     write_json(icon, {"images": [{**i, "idiom": "universal", "platform": "ios", "size": "1024x1024"} for i in images]})
 
-    splash = ASSETS / "Holly.imageset"
-    splash.mkdir(exist_ok=True)
-    for scale in (1, 2, 3):
-        render(splash / f"holly@{scale}x.png", 240 * scale, art(), view="92 133 840 840")
-    write_json(splash, {"images": [
-        {"filename": f"holly@{s}x.png", "idiom": "universal", "scale": f"{s}x"} for s in (1, 2, 3)]})
+    for name, features in (("Holly", True), ("HollyHead", False)):
+        folder = ASSETS / f"{name}.imageset"
+        folder.mkdir(exist_ok=True)
+        files = {scale: f"{name.lower()}@{scale}x.png" for scale in (1, 2, 3)}
+        for scale, file in files.items():
+            render(folder / file, 240 * scale, art(features=features), view="92 133 840 840")
+        write_json(folder, {"images": [
+            {"filename": file, "idiom": "universal", "scale": f"{scale}x"} for scale, file in files.items()]})
 
     color = ASSETS / "HollyGreen.colorset"
     color.mkdir(exist_ok=True)

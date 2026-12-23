@@ -36,6 +36,7 @@ class AudioManager {
     private var playbackConverter: PCMConverter?
     /// When the scheduled voice audio runs out.
     private(set) var playbackEnd: Date?
+    private(set) var voiceEnvelope = VoiceEnvelope()
     private let playbackBuffer: TimeInterval = 0.25
     private var wantsRecording = false
     private var isRecording = false
@@ -255,7 +256,9 @@ class AudioManager {
         
         guard let convertedBuffer = playbackConverter?.convert(buffer) else { return }
         playerNode.scheduleBuffer(convertedBuffer)
-        playbackEnd = max(now, playbackEnd ?? now).addingTimeInterval(Double(samples.count) / processingFormat.sampleRate)
+        let start = max(now, playbackEnd ?? now)
+        voiceEnvelope.add(samples, sampleRate: processingFormat.sampleRate, startingAt: start)
+        playbackEnd = start.addingTimeInterval(Double(samples.count) / processingFormat.sampleRate)
     }
     
     private func createBuffer(from samples: [Int16]) -> AVAudioPCMBuffer? {
@@ -362,6 +365,7 @@ class AudioManager {
 
     func clearPlaybackBuffers() {
         playbackEnd = nil
+        voiceEnvelope.clear()
         playerNode.stop()
         playerNode.reset()
         guard isRecording, engine.isRunning else { return }

@@ -32,7 +32,6 @@ struct Env {
 }
 
 class AudioStreamCoordinator: NSObject, ObservableObject {
-    @Published var latestTranscript: String = ""
     @Published var isSessionActive = false
     @Published var isSpeechActive: Bool = false
     @Published var wakeWordProblem: String?
@@ -242,7 +241,7 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
         assistantTurnEnd?.cancel()
         let transcript = assistantTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         assistantTranscript = ""
-        if !transcript.isEmpty { latestTranscript = transcript }
+        if !transcript.isEmpty { TranscriptLog.shared.add(transcript) }
         if isStopRequested {
             isStopRequested = false
             endSession()
@@ -320,6 +319,10 @@ class AudioStreamCoordinator: NSObject, ObservableObject {
     private func play(_ audioData: Data) {
         let samples = audioData.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
         try? audioManager?.play(samples: samples)
+    }
+
+    func voiceLevel(at date: Date) -> Double {
+        audioManager?.voiceEnvelope.level(at: date) ?? 0
     }
 
     // MARK: - Listening

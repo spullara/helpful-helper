@@ -22,6 +22,8 @@ struct SettingsView: View {
                     }
                 
                 List {
+                    NavigationLink("Transcription Log") { TranscriptView() }
+
                     Section(header: Text("Create New User")) {
                         HStack {
                             TextField("New User Name", text: $newUserName)

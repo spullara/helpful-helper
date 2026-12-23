@@ -29,8 +29,6 @@ struct ContentView: View {
 }
 
 struct MainView: View {
-    @State private var transcripts: [String] = []
-    @State private var lastCapturedImage: UIImage?
     private var faceIdentifier = Faces()
 
     @StateObject private var sessionCoordinator: CameraSessionCoordinator
@@ -72,16 +70,6 @@ struct MainView: View {
                     Text(problem)
                         .font(.caption)
                         .foregroundColor(.secondary)
-                }
-
-                if let image = lastCapturedImage {
-                    Image(uiImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: geometry.size.width - 30, maxHeight: 300)
-                        .cornerRadius(12)
-                        .padding()
-                        .background(Color.gray.opacity(0.1))
                 }
 
                 HStack(spacing: 10) {
@@ -144,23 +132,9 @@ struct MainView: View {
 
                 dockKitStatusPanel
 
-                // Transcription Log
-                VStack {
-                    Text("Transcription Log")
-                        .font(.headline)
-                    ScrollView {
-                        LazyVStack(alignment: .leading) {
-                            ForEach(transcripts.reversed(), id: \.self) { transcript in
-                                Text(transcript)
-                                    .padding(.vertical, 2)
-                            }
-                        }
-                    }
-                    .frame(height: 150)
-                    .background(Color.gray.opacity(0.1))
-                    .cornerRadius(12)
-                }
-                .padding()
+                HollyFaceView(isAwake: audioCoordinator.isSessionActive, voiceLevel: audioCoordinator.voiceLevel)
+                    .frame(maxWidth: .infinity, maxHeight: 210)
+                    .padding(.vertical, 4)
 
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading) {
@@ -197,11 +171,6 @@ struct MainView: View {
             .padding(.top, 4)
         }
         .padding([.horizontal, .bottom])
-        .onReceive(audioCoordinator.$latestTranscript) { newTranscript in
-            if !newTranscript.isEmpty {
-                transcripts.append(newTranscript)
-            }
-        }
         .onReceive(audioCoordinator.$isSpeechActive) { isSpeechActive in
             if isSpeechActive {
                 startCollectingEmbeddings()
