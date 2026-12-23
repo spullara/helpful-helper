@@ -229,19 +229,28 @@ struct MainView: View {
     }
 
     private var dockKitStatusPanel: some View {
-        HStack {
-            Circle()
-                .fill(sessionCoordinator.dockState == .docked && sessionCoordinator.lastDockKitError == nil && !sessionCoordinator.gimbalStandbySuspected ? Color.green : Color.red)
-                .frame(width: 12, height: 12)
-            Text("DockKit")
-                .font(.headline)
-            Spacer()
+        let (text, symbol, color) = dockStatus
+        return Label(text, systemImage: symbol)
+            .font(.headline)
+            .foregroundStyle(color)
+            .contentTransition(.opacity)
+            .animation(.easeInOut(duration: 0.25), value: text)
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.gray.opacity(0.1))
+            .cornerRadius(12)
+            .padding(.horizontal)
+    }
+
+    private var dockStatus: (text: String, symbol: String, color: Color) {
+        switch sessionCoordinator.dockActivity {
+        case .following: return ("Following you", "person.fill.viewfinder", .green)
+        case .looking: return ("Looking for you", "viewfinder", .orange)
+        case .turning: return ("Not following: turning", "arrow.triangle.2.circlepath", .blue)
+        case .holding: return ("Not following: holding still", "pause.circle.fill", .blue)
+        case .notResponding: return ("Not following: no response", "exclamationmark.triangle.fill", .red)
+        case .disconnected: return ("Dock disconnected", "xmark.circle.fill", .red)
         }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.gray.opacity(0.1))
-        .cornerRadius(12)
-        .padding(.horizontal)
     }
 
     private func toggleSession() {

@@ -19,6 +19,15 @@ enum DockConnectionState: String {
     case undocked
 }
 
+enum DockActivity {
+    case disconnected
+    case turning
+    case holding
+    case following
+    case looking
+    case notResponding
+}
+
 enum DockCommandResult {
     case success
     case limited
@@ -58,7 +67,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var lastSessionToggleAt: Date?
     private var livePresenceTimer: Timer?
     private var livePresenceInFlight = false
-    private var isDockCommandRunning = false
+    @Published private var isDockCommandRunning = false
     private var isWaitingForPerson = true
     private var lastPersonSeenAt = Date.distantPast
     private var dockPosition: Vector3D?
@@ -67,7 +76,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var batteryStatesTask: Task<Void, Never>?
     private var dockBattery: String?
     /// True after a requested turn, until someone asks the dock to follow people again.
-    private(set) var isHoldingDockPosition = false
+    @Published private(set) var isHoldingDockPosition = false
     private var lastLiveFaceDetectedAt: Date?
     private var lastTop3LogAt: Date?
     private var didLogOrientation = false
@@ -98,7 +107,6 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
     @Published var trackingButtonEnabled = false
     @Published var isSystemTrackingEnabled = DockAccessoryManager.shared.isSystemTrackingEnabled
     @Published var currentFramingMode = "automatic"
-    @Published var lastDockKitError: String?
     @Published var sessionToggleRequestedAt: Date?
     /// The photo that Holly looks at, shown for a few seconds.
     @Published private(set) var look: Look?
@@ -450,7 +458,6 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                                 try await accessory.setFramingMode(.center)
                                 await updateCurrentFramingMode(accessory.framingMode)
                             } catch {
-                                await updateDockKitError(error)
                                 print("Error setting framing mode: \(error)")
                             }
                         }
@@ -477,7 +484,6 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                     }
                 }
             } catch {
-                await updateDockKitError(error)
                 print("Error monitoring accessories: \(error)")
             }
         }
@@ -496,6 +502,14 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         default:
             return nil
         }
+    }
+
+    var dockActivity: DockActivity {
+        if dockState != .docked { return .disconnected }
+        if isDockCommandRunning { return .turning }
+        if isHoldingDockPosition { return .holding }
+        if gimbalStandbySuspected { return .notResponding }
+        return hasTrackedPerson ? .following : .looking
     }
 
     var isTrackingPeople: Bool {
@@ -539,13 +553,20 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         let wasHolding = isHoldingDockPosition
         isHoldingDockPosition = true
         var isLimited = false
+        var target: Vector3D?
 
-        let result = await runDockCommand("move pan \(panDegrees) tilt \(tiltDegrees) relative \(isRelative)") { [weak self] accessory in
+        var result = await runDockCommand("move pan \(panDegrees) tilt \(tiltDegrees) relative \(isRelative)") { [weak self] accessory in
             let limits = try? accessory.limits
             let position = self?.dockPosition
             let pitch = Self.limited(requested.x, by: limits?.pitch, from: position?.x, isRelative: isRelative)
             let yaw = Self.limited(requested.y, by: limits?.yaw, from: position?.y, isRelative: isRelative)
             isLimited = abs(pitch - requested.x) > 0.02 || abs(yaw - requested.y) > 0.02
+
+            if !isRelative {
+                target = Vector3D(x: pitch, y: yaw, z: 0)
+            } else if let position {
+                target = Vector3D(x: position.x + pitch, y: position.y + yaw, z: 0)
+            }
 
             let distance = isRelative
                 ? max(abs(pitch), abs(yaw))
@@ -560,6 +581,28 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 duration: .seconds(duration),
                 relative: isRelative
             )
+        }
+
+        // The dock can stop early and still report success, mostly on the first turn after it followed people.
+        var corrections = 0
+        while case .success = result, isHoldingDockPosition, let target, let position = dockPosition {
+            let pitch = target.x - position.x
+            let yaw = (target.y - position.y).remainder(dividingBy: 2 * .pi)
+            let missing = max(abs(pitch), abs(yaw))
+            guard missing > 5 * .pi / 180 else { break }
+            guard corrections < 2 else {
+                result = .error("The dock stopped \(Int(missing * 180 / .pi)) degrees before the requested position")
+                break
+            }
+            corrections += 1
+            print("[DockKit] Turn stopped early at \(position), missing pitch \(pitch), yaw \(yaw)")
+            result = await runDockCommand("rest of the turn") { accessory in
+                try await accessory.setOrientation(
+                    Vector3D(x: pitch, y: yaw, z: 0),
+                    duration: .seconds(max(0.5, missing / (degreesPerSecond * .pi / 180))),
+                    relative: true
+                )
+            }
         }
 
         switch result {
@@ -616,6 +659,7 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             while !progress.isFinished && !progress.isCancelled && Date() < deadline && currentDockAccessory != nil {
                 try await Task.sleep(for: .milliseconds(100))
             }
+            await waitUntilDockIsStill()
             if currentDockAccessory == nil {
                 result = .error("The dock disconnected during the movement")
                 print("[DockKit] \(name) interrupted: the dock disconnected")
@@ -624,7 +668,6 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 print("[DockKit] \(name) finished")
             }
         } catch {
-            updateDockKitError(error)
             print("[DockKit] \(name) failed: \(error)")
             result = .error(String(describing: error))
         }
@@ -634,6 +677,21 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         return result
     }
 
+    /// DockKit reports the end of a command before the dock stops.
+    @MainActor
+    private func waitUntilDockIsStill() async {
+        let deadline = Date().addingTimeInterval(2)
+        var last = dockPosition
+        var stillSince = Date()
+        while Date() < deadline, Date().timeIntervalSince(stillSince) < 0.6, currentDockAccessory != nil {
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let position = dockPosition else { continue }
+            if let last, max(abs(position.x - last.x), abs(position.y - last.y)) < 0.005 { continue }
+            last = position
+            stillSince = Date()
+        }
+    }
+
     @MainActor
     private func restoreTracking() async {
         trackedSubjects = []
@@ -641,7 +699,6 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         do {
             try await DockAccessoryManager.shared.setSystemTrackingEnabled(systemTracking)
         } catch {
-            updateDockKitError(error)
             print("[DockKit] Could not restore tracking: \(error)")
         }
         lastTrackingUpdateAt = Date()
@@ -658,9 +715,12 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
             guard change > 1, now.timeIntervalSince(last.time) >= 0.5 else { return }
         }
         loggedDockPosition = (position, now)
-        let people = trackedSubjects.filter { if case .person = $0 { return true } else { return false } }.count
+        let people = trackedSubjects.compactMap { subject -> String? in
+            guard case .person(let person) = subject else { return nil }
+            return String(format: "%@ at x %.2f y %.2f", String(person.identifier.uuidString.prefix(4)), person.rect.midX, person.rect.midY)
+        }
         // The signs match moveDock: positive pan is right, and positive tilt is up.
-        print(String(format: "[Dock] %@: pan %.1f, tilt %.1f, following %@, people %d, other %d", "\(now)", -position.y * 180 / .pi, -position.x * 180 / .pi, isTrackingPeople ? "yes" : "no", people, trackedSubjects.count - people))
+        print(String(format: "[Dock] %@: pan %.1f, tilt %.1f, following %@, people [%@], other %d", "\(now)", -position.y * 180 / .pi, -position.x * 180 / .pi, isTrackingPeople ? "yes" : "no", people.joined(separator: "; "), trackedSubjects.count - people.count))
     }
 
     private func subscribeToMotionStates(accessory: DockAccessory) {
@@ -703,7 +763,6 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 }
             } catch {
                 if Task.isCancelled { return }
-                await self?.updateDockKitError(error)
                 print("Error subscribing to accessory events: \(error)")
             }
         }
@@ -1006,11 +1065,6 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
         currentFramingMode = framingModeDescription(framingMode)
     }
 
-    @MainActor
-    private func updateDockKitError(_ error: Error) {
-        lastDockKitError = String(describing: error)
-        isSystemTrackingEnabled = DockAccessoryManager.shared.isSystemTrackingEnabled
-    }
 
     private func framingModeDescription(_ framingMode: DockAccessory.FramingMode) -> String {
         switch framingMode {
@@ -1035,9 +1089,6 @@ class CameraSessionCoordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate
                     await processTrackingState(trackingState)
                 }
             } catch {
-                Task { @MainActor in
-                    self.lastDockKitError = String(describing: error)
-                }
                 print("Error subscribing to tracking updates: \(error)")
             }
         }
